@@ -1,0 +1,20 @@
+# HarmonyOS
+/node_modules/
+**/oh_modules/
+/.hvigor/
+/.idea/
+/build/
+**/build/
+*.har
+.hvigorfile.cache
+
+# Native C++
+entry/.cxx/
+entry/src/main/cpp/types/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local config
+local.properties

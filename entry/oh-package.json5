@@ -1,0 +1,10 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "FilmViewer Entry Module",
+  "main": "./src/main/ets/entryability/EntryAbility.ets",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "libfilmviewer_napi.so": "file:./src/main/cpp/types/libentry"
+  }
+}

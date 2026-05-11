@@ -1,0 +1,42 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "storeFile": "F:/祈月楪祈/.p12",
+          "storePassword": "00000019EA2CD1E1231C36466356CE780A411A0C61614549BB1E7BDBC481A47D546B09BBD9C5A604FE",
+          "keyAlias": "filmviwer2",
+          "keyPassword": "000000195D27528D7F25F680AF114D83EE837B4B1544E8945AE751FB8CD383F4E04D3C62C4462E9F00",
+          "signAlg": "SHA256withECDSA",
+          "profile": "D:/filmviwer2Debug.p7b",
+          "certpath": "D:/filmviwer2.cer"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "targetSdkVersion": "5.1.0(18)",
+        "compatibleSdkVersion": "5.0.0(12)",
+        "runtimeOS": "HarmonyOS"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}
