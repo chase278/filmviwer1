@@ -1,3 +1,4 @@
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { ZoomPreset, zoomLabel } from './Zoom';
 import { camera } from '@kit.CameraKit';
 import { image } from '@kit.ImageKit';
@@ -66,7 +67,7 @@ function pickProfile(profiles: Array<camera.Profile>, targetPx: number, maxPx: n
  *
  * 相比原实现的关键改进：
  *   - 每帧回调不再做像素运算，只把 NV21 交给原生构建 PixelMap（GPU 负责变色）
- *   - 拍照走 photoAvailable 拿全分辨率原图，而非抓预览 surface
+ *   - 拍照走 photoAssetAvailable 拿全分辨率原图，而非抓预览 surface
  *   - 拍照监听只注册一次并缓存回调，避免重复注册导致回调叠加
  *   - release 顺序严格化，并用 sessionToken 防止异步回调操作已释放的对象
  */
@@ -107,7 +108,7 @@ export class CameraController {
   onFrame: (pm: image.PixelMap) => void = () => {
   };
   /** 拍照结果回调：全分辨率原图 */
-  onPhoto: (jpeg: ArrayBuffer) => void = () => {
+  onPhoto: (asset: photoAccessHelper.PhotoAsset) => void = () => {
   };
   constructor(context: common.UIAbilityContext) {
     this.ctx = context;
@@ -231,7 +232,7 @@ export class CameraController {
         try {
           const points: camera.ZoomPointInfo[] = sess.getZoomPointInfos();
           for (const point of points) {
-            this.focalSteps.push({ label: zoomLabel(point.zoomRatio), ratio: point.zoomRatio, mm: point.equivalentFocalLength });
+            this.focalSteps.push({ label: zoomLabel(point.zoomRatio, this.zoomMin), ratio: point.zoomRatio, mm: point.equivalentFocalLength });
           }
         } catch (e) {
           hilog.warn(DOMAIN, TAG, 'zoom points unavailable');
@@ -245,14 +246,14 @@ export class CameraController {
         hilog.warn(DOMAIN, TAG, 'continuous AF unsupported');
       }
 
-      // 拍照监听：只注册一次，回调通过 onPhoto 派发
-      this.photoOut.on('photoAvailable', (err: BusinessError, photo: camera.Photo) => {
-        if (err || !photo) {
-          if (token === this.sessionToken) this.onCaptureError();
-          hilog.error(DOMAIN, TAG, 'photoAvailable error');
+      this.photoOut.on('photoAssetAvailable', (err: BusinessError, asset: photoAccessHelper.PhotoAsset) => {
+        if (token !== this.sessionToken) return;
+        if (err || !asset) {
+          this.onCaptureError();
+          hilog.error(DOMAIN, TAG, 'photoAssetAvailable error');
           return;
         }
-        this.handlePhoto(photo, token);
+        this.onPhoto(asset);
       });
     } catch (e) {
       const err: BusinessError = e as BusinessError;
@@ -453,21 +454,6 @@ export class CameraController {
     }
   }
 
-  private async handlePhoto(photo: camera.Photo, token: number): Promise<void> {
-    const main: image.Image = photo.main;
-    try {
-      const comp: image.Component = await main.getComponent(image.ComponentType.JPEG);
-      if (token !== this.sessionToken) return;
-      // Copy compressed bytes before releasing the camera buffer.
-      this.onPhoto(comp.byteBuffer.slice(0));
-    } catch (e) {
-      if (token === this.sessionToken) this.onCaptureError();
-    } finally {
-      main.release().catch(() => {});
-      photo.release().catch(() => {});
-    }
-  }
-
   async capture(): Promise<void> {
     const token: number = this.sessionToken;
     try {
@@ -478,17 +464,37 @@ export class CameraController {
     }
   }
 
-  setZoom(ratio: number): void {
-    if (this.sess === null) {
-      return;
+  setZoom(ratio: number, smooth: boolean): boolean {
+    if (this.sess === null) return false;
+    if (smooth) {
+      try {
+        this.sess.setSmoothZoom(ratio, camera.SmoothZoomMode.NORMAL);
+        this.zoomValue = ratio;
+        return true;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'Smooth zoom unavailable, using direct zoom');
+      }
     }
     try {
       this.sess.setZoomRatio(ratio);
-      this.zoomValue = this.sess.getZoomRatio();
-      hilog.info(DOMAIN, TAG, 'zoom applied %{public}s', String(this.zoomValue));
+      this.zoomValue = ratio;
+      return true;
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'setZoom failed');
+      return false;
     }
+  }
+
+  // CameraKit may report the previous ratio for the first two frames.
+  readZoom(): number {
+    if (this.sess !== null) {
+      try {
+        const actual = this.sess.getZoomRatio();
+        if (actual >= this.zoomMin && actual <= this.zoomMax) this.zoomValue = actual;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'zoom readback unavailable');
+      }
+    }
+    return this.zoomValue;
   }
 
   isRunning(): boolean {

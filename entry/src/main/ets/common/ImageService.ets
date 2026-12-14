@@ -1,6 +1,5 @@
 import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -118,52 +117,81 @@ export class ImageService {
     });
   }
 
-  // SaveButton delegates temporary write access for a single user-initiated shot.
-  async saveShot(jpeg: ArrayBuffer, matrix: number[] | null): Promise<void> {
-    const helper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
-    let processed: image.PixelMap | null = null;
+  // Read only the temporary asset received for this capture.
+  private requestSource(asset: photoAccessHelper.PhotoAsset): Promise<image.ImageSource> {
+    return new Promise<image.ImageSource>((resolve, reject) => {
+      let finished: boolean = false;
+      const timeout = setTimeout(() => {
+        finished = true;
+        reject(new Error('camera image timed out'));
+      }, 15000);
+      const handler: photoAccessHelper.MediaAssetDataHandler<image.ImageSource> = {
+        onDataPrepared: (source: image.ImageSource): void => {
+          if (finished) {
+            if (source) source.release().catch(() => {});
+            return;
+          }
+          finished = true;
+          clearTimeout(timeout);
+          if (source) resolve(source);
+          else reject(new Error('camera image unavailable'));
+        }
+      };
+      photoAccessHelper.MediaAssetManager.requestImage(this.ctx, asset,
+        { deliveryMode: photoAccessHelper.DeliveryMode.HIGH_QUALITY_MODE }, handler)
+        .catch((err: BusinessError) => {
+          clearTimeout(timeout);
+          finished = true;
+          reject(new Error('camera image request ' + err.code));
+        });
+    });
+  }
+
+  private async renderPhoto(asset: photoAccessHelper.PhotoAsset, matrix: number[]): Promise<ArrayBuffer> {
+    const source = await this.requestSource(asset);
+    let processed: image.PixelMap;
     try {
-      if (matrix !== null) {
-        const source = image.createImageSource(jpeg);
-        try {
-          const pm = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
-          try {
-            processed = await this.processFinal(pm, matrix);
-          } finally {
-            await pm.release();
-          }
-        } finally {
-          await source.release();
-        }
-      }
-      const uri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, 'jpg');
-      const file = await fileIo.open(uri, fileIo.OpenMode.WRITE_ONLY);
+      const pm = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
       try {
-        if (processed === null) {
-          let offset: number = 0;
-          while (offset < jpeg.byteLength) {
-            const count = await fileIo.write(file.fd, offset === 0 ? jpeg : jpeg.slice(offset));
-            if (count <= 0) throw new Error('JPEG write failed');
-            offset += count;
-          }
-        } else {
-          const packer = image.createImagePacker();
-          try {
-            await packer.packToFile(processed, file.fd, { format: 'image/jpeg', quality: 95 });
-          } finally {
-            await packer.release();
-          }
-        }
+        processed = await this.processFinal(pm, matrix);
       } finally {
-        await fileIo.close(file);
+        await pm.release();
       }
-    } catch (e) {
-      const error = e as BusinessError;
-      hilog.error(DOMAIN, TAG, 'write photo failed %{public}d', error.code);
-      throw new Error('Gallery error ' + error.code);
     } finally {
-      if (processed !== null) await processed.release();
+      await source.release();
     }
+    try {
+      const packer = image.createImagePacker();
+      try {
+        return await packer.packToData(processed, { format: 'image/jpeg', quality: 95 });
+      } finally {
+        await packer.release();
+      }
+    } finally {
+      await processed.release();
+    }
+  }
+
+  async saveShot(asset: photoAccessHelper.PhotoAsset, matrix: number[] | null): Promise<boolean> {
+    const helper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
+    const change = new photoAccessHelper.MediaAssetChangeRequest(asset);
+    if (matrix !== null) {
+      try {
+        const jpg = await this.renderPhoto(asset, matrix);
+        change.addResource(photoAccessHelper.ResourceType.IMAGE_RESOURCE, jpg);
+        change.saveCameraPhoto();
+        await helper.applyChanges(change);
+        return true;
+      } catch (e) {
+        const err = e as BusinessError;
+        hilog.warn(DOMAIN, TAG, 'filtered save failed %{public}s', err.message);
+      }
+    }
+    // A failed edit must not lose the only copy of a shot.
+    const original = new photoAccessHelper.MediaAssetChangeRequest(asset);
+    original.saveCameraPhoto();
+    await helper.applyChanges(original);
+    return matrix === null;
   }
 }
 

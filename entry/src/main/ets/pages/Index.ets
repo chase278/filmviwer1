@@ -1,3 +1,4 @@
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { makePresets, ZoomPreset, zoomLabel } from '../common/Zoom';
 import { image } from '@kit.ImageKit';
 import {
@@ -43,6 +44,10 @@ struct Index {
   @State wide: boolean = false;
   @State mono: boolean = false;
   @State guide: number = 0;
+  @State guideChoice: number = 0;
+  private zoomTimer: number = -1;
+  private zoomReadback: number = -1;
+  private queuedRatio: number = 1;
   @State delay: boolean = false;
   @State countdown: number = 0;
   @State pending: number = 0;
@@ -125,8 +130,8 @@ struct Index {
       }
     };
     // 拍照：全分辨率原图
-    this.cam.onPhoto = (jpeg: ArrayBuffer): void => {
-      this.onPhotoReady(jpeg);
+    this.cam.onPhoto = (asset: photoAccessHelper.PhotoAsset): void => {
+      this.onPhotoReady(asset);
     };
   }
 
@@ -163,6 +168,9 @@ struct Index {
   private teardown(): void {
     this.epoch++;
     clearInterval(this.delayTimer);
+    clearTimeout(this.zoomTimer);
+    clearTimeout(this.zoomReadback);
+    this.zoomTimer = -1;
     this.countdown = 0;
     clearTimeout(this.sampleTimer);
     clearTimeout(this.photoTimer);
@@ -300,15 +308,30 @@ struct Index {
   // ── 镜头与变焦 ──────────────────────────────────────────
   private zoomCaption(): string {
     const active = this.presets.find((p: ZoomPreset) => Math.abs(p.ratio - this.zoomValue) < 0.005);
-    return zoomLabel(this.zoomValue) + (active && active.mm > 0 ? '  ·  ' + Math.round(active.mm) + ' mm' : '');
+    return zoomLabel(this.zoomValue, this.zoomMin) + (active && active.mm > 0 ? '  ·  ' + Math.round(active.mm) + ' mm' : '');
   }
 
-  private applyZoom(ratio: number): void {
-    if (this.cam === null) {
+  private applyZoom(ratio: number, smooth: boolean = true): void {
+    clearTimeout(this.zoomTimer);
+    this.zoomTimer = -1;
+    if (this.cam === null || !this.started || this.capturing) return;
+    const target = Math.max(this.zoomMin, Math.min(this.zoomMax, ratio));
+    if (Math.abs(target - this.zoomValue) < 0.004) return;
+    if (!this.cam.setZoom(target, smooth)) {
+      this.status = '当前镜头不支持该倍率';
       return;
     }
-    this.cam.setZoom(Math.max(this.zoomMin, Math.min(this.zoomMax, ratio)));
-    this.zoomValue = this.cam.zoomValue;
+    this.zoomValue = target;
+    clearTimeout(this.zoomReadback);
+    this.zoomReadback = setTimeout(() => {
+      if (this.cam !== null && this.started) this.zoomValue = this.cam.readZoom();
+    }, smooth ? 800 : 150);
+  }
+
+  private pinchZoom(scale: number): void {
+    this.queuedRatio = this.pinchStart * scale;
+    if (this.zoomTimer !== -1) return;
+    this.zoomTimer = setTimeout(() => this.applyZoom(this.queuedRatio, false), 16);
   }
 
   // ── 沉浸式：状态栏透明 + 图标颜色跟随背景 ──────────────
@@ -363,6 +386,7 @@ struct Index {
 
   private settings(open: boolean): void {
     this.showSettings = open;
+    if (!open) this.setGuide(this.guideChoice);
     if (this.cam !== null) this.cam.filterEnabled = this.isNeg && !open;
   }
 
@@ -474,7 +498,7 @@ struct Index {
     this.cam.capture();
   }
 
-  private onPhotoReady(jpeg: ArrayBuffer): void {
+  private onPhotoReady(asset: photoAccessHelper.PhotoAsset): void {
     if (this.imgSvc === null || this.photoTimer === -1) return;
     clearTimeout(this.photoTimer);
     this.photoTimer = -1;
@@ -489,10 +513,12 @@ struct Index {
     // Serialize large decodes, allowing another shutter event while the first shot saves.
     this.saving = this.saving.then(async () => {
       try {
-        await service.saveShot(jpeg, matrix);
+        const ok = await service.saveShot(asset, matrix);
         hilog.info(DOMAIN, TAG, 'saved filter=%{public}d capture=%{public}d total=%{public}d ms',
           matrix === null ? 0 : 1, ready - start, Date.now() - start);
-        if (id === this.epoch && !this.capturing) this.status = this.pending > 1 ? '正在保存…' : '已保存到相册';
+        if (id === this.epoch && !this.capturing) {
+          this.status = !ok ? '转正失败，已保留原片' : (this.pending > 1 ? '正在保存…' : '已保存到相册');
+        }
       } catch (e) {
         const error = e as BusinessError;
         hilog.error(DOMAIN, TAG, 'gallery save failed %{public}d', error.code);
@@ -546,17 +572,46 @@ struct Index {
     }.width('100%').height(56).padding({ left: 16, right: 12 })
   }
 
+  private setGuide(mode: number): void {
+    this.guideChoice = mode;
+    this.getUIContext().animateTo({ duration: 300, curve: Curve.EaseInOut }, () => {
+      this.guide = mode;
+    });
+  }
+
   private guideRatio(): number {
+    if (this.guide === 0) return this.viewW / Math.max(1, this.viewH);
     if (this.guide === 1) return 1;
     return this.viewW > this.viewH ? 1.5 : 2 / 3;
   }
 
   private guideWidth(): number {
-    return Math.min(this.viewW, this.viewH * this.guideRatio()) * 0.96;
+    return Math.min(this.viewW, this.viewH * this.guideRatio());
   }
 
   private guideHeight(): number {
-    return this.guideWidth() / this.guideRatio();
+    return Math.min(this.viewH, this.viewW / this.guideRatio());
+  }
+
+  @Builder
+  frameMask() {
+    // Keep the same four opaque panels mounted. Only their dimensions animate.
+    Column() {
+      Row().width('100%').layoutWeight(1).backgroundColor(Color.Black)
+      Row() {
+        Column().height('100%').layoutWeight(1).backgroundColor(Color.Black)
+        Stack() {
+          if (this.grid) {
+            Row().height('100%').width(1).backgroundColor('#88FFFFFF').position({ x: '33.33%', y: 0 })
+            Row().height('100%').width(1).backgroundColor('#88FFFFFF').position({ x: '66.67%', y: 0 })
+            Row().width('100%').height(1).backgroundColor('#88FFFFFF').position({ x: 0, y: '33.33%' })
+            Row().width('100%').height(1).backgroundColor('#88FFFFFF').position({ x: 0, y: '66.67%' })
+          }
+        }.width(this.guideWidth()).height('100%').clip(true)
+        Column().height('100%').layoutWeight(1).backgroundColor(Color.Black)
+      }.width('100%').height(this.guideHeight())
+      Row().width('100%').layoutWeight(1).backgroundColor(Color.Black)
+    }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -575,21 +630,12 @@ struct Index {
             .colorFilter(new ColorFilter(this.filterMatrix)).interpolation(ImageInterpolation.None)
         }
         if (this.started) {
-          if (this.grid || this.guide > 0) {
-            Stack() {
-              if (this.grid) {
-                Row().height('100%').width(1).backgroundColor('#88FFFFFF').position({ x: '33.33%', y: 0 })
-                Row().height('100%').width(1).backgroundColor('#88FFFFFF').position({ x: '66.67%', y: 0 })
-                Row().width('100%').height(1).backgroundColor('#88FFFFFF').position({ x: 0, y: '33.33%' })
-                Row().width('100%').height(1).backgroundColor('#88FFFFFF').position({ x: 0, y: '66.67%' })
-              }
-              if (this.guide > 0) {
-                Row().width(this.guideWidth()).height(this.guideHeight())
-                  .border({ width: 1.5, color: '#FFE0A8' })
-              }
-            }.width('100%').height('100%').clip(true).borderRadius(14)
-              .hitTestBehavior(HitTestMode.None)
-          }
+          this.frameMask()
+          Button(this.guide === 0 ? '全幅' : (this.guide === 1 ? '1:1' : '3:2'))
+            .height(40).width(56).fontSize(13).padding(0).fontColor('#FFFFFF')
+            .backgroundColor('#A0121416').position({ x: Math.max(0, this.viewW - 64), y: 6 })
+            .accessibilityText('切换取景画幅')
+            .onClick(() => this.setGuide((this.guideChoice + 1) % 3))
           if (this.countdown > 0) {
             Text(String(this.countdown)).fontSize(52).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
               .backgroundColor('#80000000').borderRadius(40).width(80).height(80).textAlign(TextAlign.Center)
@@ -607,7 +653,7 @@ struct Index {
         .gesture(PinchGesture().onActionStart(() => {
           this.pinchStart = this.zoomValue;
         }).onActionUpdate((e: GestureEvent) => {
-          if (this.started && !this.capturing) this.applyZoom(this.pinchStart * e.scale);
+          if (this.started && !this.capturing) this.pinchZoom(e.scale);
         }))
     }.layoutWeight(1).clip(true)
     .width(this.wide ? undefined : '100%').height(this.wide ? '100%' : undefined)
@@ -687,23 +733,16 @@ struct Index {
           .backgroundColor(this.hasWb ? Palette.CHIP_BG : Palette.ACCENT)
           .enabled(!this.sampling && !this.capturing)
           .accessibilityText('采样中央片基').onClick(() => this.requestSample())
-        if (this.capturing || this.sampling || this.pending >= 2) {
-          Stack() {
-            LoadingProgress().width(30).height(30).color(Palette.ACCENT)
-          }.width(68).height(68)
-        } else {
-          SaveButton({ icon: SaveIconStyle.LINES, buttonType: ButtonType.Circle })
-          .width(68).height(68).iconColor(Palette.ON)
-          .backgroundColor(Palette.ACCENT)
-          .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
-            if (result === SaveButtonOnClickResult.SUCCESS) {
-              this.doCapture();
-            } else {
-              this.status = '未获相册保存授权，未拍摄';
-              hilog.warn(DOMAIN, TAG, 'save button result %{public}d', result);
-            }
-          })
-        }
+        Button({ type: ButtonType.Circle }) {
+          Row().width(56).height(56).borderRadius(28)
+            .backgroundColor(this.capturing ? Palette.ACCENT : Palette.TEXT1)
+            .scale({ x: this.capturing ? 0.78 : 1, y: this.capturing ? 0.78 : 1 })
+            .animation({ curve: curves.springMotion(0.25, 0.86) })
+        }.width(70).height(70).padding(0).backgroundColor(Color.Transparent)
+          .border({ width: 3, color: Palette.TEXT1 })
+          .accessibilityText('拍照并保存到相册')
+          .enabled(!this.sampling && !this.capturing && this.pending < 2)
+          .onClick(() => this.doCapture())
         Button(this.isNeg ? '看原片' : '转正').height(48).layoutWeight(1).padding(4).fontSize(15)
           .backgroundColor(this.isNeg ? Palette.ACCENT_SOFT : Palette.CHIP_BG)
           .fontColor(this.isNeg ? Palette.ACCENT : Palette.TEXT1)
@@ -734,13 +773,13 @@ struct Index {
                 })
             })
           }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(28)
-          Text('画幅辅助线 · 仅构图，不裁切照片').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
+          Text('画幅遮罩 · 仅影响取景，保留完整照片').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
           Row() {
             ForEach(['关闭', '方形 1:1', '135 · 3:2'], (label: string, index: number) => {
               Button(label).height(44).fontSize(13).layoutWeight(1).padding(4)
-                .backgroundColor(this.guide === index ? Palette.ACCENT : Color.Transparent)
-                .fontColor(this.guide === index ? Palette.ON : Palette.TEXT1)
-                .onClick(() => { this.guide = index; })
+                .backgroundColor(this.guideChoice === index ? Palette.ACCENT : Color.Transparent)
+                .fontColor(this.guideChoice === index ? Palette.ON : Palette.TEXT1)
+                .onClick(() => { this.guideChoice = index; })
             })
           }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(26)
           Row() {
@@ -752,7 +791,7 @@ struct Index {
           Column({ space: 12 }) {
             Text('把胶片放在均匀的背光上，保持镜头与胶片平行。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
             Text('将画面之间透明的片基对准中央方框，轻点「采样」。更换胶卷或光源后，请重新采样。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
-            Text('双指捏合可连续变焦。调色中可切换黑白负片。轻点中央保存按钮即可拍照并写入相册，首次使用需授权。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
+            Text('双指捏合可连续变焦。调色中可切换黑白负片。轻点中央快门拍照并保存。点取景器右上角可直接切换画幅。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
           }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(22)
           .backgroundColor(Palette.CHIP_BG)
           Text('FilmViewer   /   2.0.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })

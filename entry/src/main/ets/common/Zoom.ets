@@ -4,7 +4,10 @@ export interface ZoomPreset {
   mm: number;
 }
 
-export function zoomLabel(ratio: number): string {
+export function zoomLabel(ratio: number, minimum: number): string {
+  if (minimum < 1 && Math.abs(ratio - minimum) < 0.005) {
+    return (Math.round((minimum + 0.000001) * 10) / 10).toFixed(1) + '×';
+  }
   return Number(ratio.toFixed(2)).toString() + '×';
 }
 
@@ -18,7 +21,7 @@ export function makePresets(lo: number, hi: number, points: ZoomPreset[]): ZoomP
       if (mm > 0) found.mm = mm;
       return;
     }
-    list.push({ label: zoomLabel(ratio), ratio: ratio, mm: mm });
+    list.push({ label: zoomLabel(ratio, lo), ratio: ratio, mm: mm });
   };
   add(lo, 0);
   add(1, 0);

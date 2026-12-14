@@ -10,3 +10,9 @@ assert.equal(makePresets(.5,50,pts)[1].mm,24);
 console.log('Zoom ranges, minimum, duplicate points and equivalent mm OK');
 
 assert.deepEqual(ratios(.55,100,pts),[.55,1,3.7]);
+const nova = makePresets(0.55,100,[{ratio:3.7,mm:88},{ratio:1,mm:24}]);
+assert.deepEqual(nova.map(p=>p.label),['0.6×','1×','3.7×']);
+assert.equal(nova[0].ratio,0.55);
+assert.equal(nova[2].mm,88);
+assert.equal(makePresets(0.54999999,5,[])[0].label,'0.6×');
+console.log('Wide label and unrounded hardware request OK');

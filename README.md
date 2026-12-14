@@ -6,14 +6,17 @@
 
 1. 在均匀背光下，把未曝光的透明片基对准中央小框，点击「采样」。校准后自动转正。换卷或换光源时重新采样。
 2. 将画面移回底片，使用网格校正倾斜。「看原片」用于对照。「调色」可调整强度和色温，点击重置可恢复默认值。
-3. 轻点中央保存按钮拍摄。首次使用请按系统提示授权。原片直接写入相机 JPEG，转正片按快门时的参数处理后保存。上一张保存时可继续拍摄，最多保留两张待处理照片。
+3. 轻点中央圆形快门拍摄，原片由系统相机直接保存，转正片按快门时的参数处理后保存。上一张保存时可继续拍摄，最多保留两张待处理照片。
 4. 左滑倍率栏查看更多焦段，双指捏合连续变焦。系统提供等效焦距时，左上角显示对应的毫米数。倍率是相机会话的变焦值，不能据此确定实际使用了哪颗物理镜头。
-5. 在调色面板中点击「彩色负片」切换到黑白。设置页支持 135 或方形构图线，仅辅助取景。点顶部「即时」可切换为两秒倒计时，减少手按快门造成的抖动。
+5. 在调色面板中点击「彩色负片」切换到黑白。轻点取景器右上角的画幅按钮可在全幅、方形和 135 画幅之间切换。画幅外区域完全遮黑，网格跟随可见区域变化，保存时保留完整画面。点顶部「即时」可切换为两秒倒计时，减少手按快门造成的抖动。
 
 ## 相册授权与保存
 
-采用华为 [SaveButton](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/ts-security-components-savebutton/) 获取单次用户操作对应的临时写入权限，不在清单申请受限的 WRITE_IMAGEVIDEO。API 19 及以前授权持续 10 秒，API 20 起持续 1 分钟。超时或授权失败会提示保存失败。打包时 createAsset 可能产生权限静态告警，授权以系统控件的成功回调为准。参见 [Media Library Kit 常见问题](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/media-library-kit-faqs-0001/)。
+通过 CameraKit 的 [photoAssetAvailable 回调](https://developer.huawei.com/consumer/cn/doc/doccenter-feature-dev/bpta-camera-shot2see/) 取得本次拍摄的临时资源，使用 [saveCameraPhoto](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-apis-photoaccesshelper-mediaassetchangerequest/) 写入相册。转正模式请求高质量图像，按拍摄时的参数处理后通过 addResource 提交。若转正失败，尝试保留原片并在界面提示。清单只声明相机权限，编译器会针对通用媒体读写接口发出静态权限警告，需要在目标设备验证相机临时资源的读写。
 
+## 变焦与画幅
+
+点击倍率使用 CameraKit 的 setSmoothZoom，接口报错时退回 setZoomRatio。双指变焦合并短时间内的手势更新，延后读取实际倍率，避免刚切换时读到上一帧的数值。最广档小于 1× 时显示一位小数，底层始终使用相机会话给出的真实下限，例如 0.55× 显示为 0.6×。画幅遮罩使用 300 毫秒缓入缓出动画，不对图像本身做缩放或裁切。
 
 ## 开发
 
