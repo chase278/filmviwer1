@@ -6,11 +6,7 @@
     },
     {
       "name": "camera_permission_reason",
-      "value": "Camera access is required to preview and capture film negatives for conversion to positive images."
-    },
-    {
-      "name": "microphone_permission_reason",
-      "value": "Microphone access is used for Live Photo audio capture."
+      "value": "需要相机权限，用于实时预览胶片负片并拍摄。"
     }
   ]
 }

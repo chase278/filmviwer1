@@ -1,0 +1,45 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          // 复制本文件为 build-profile.json5 后填入本地证书信息。
+          // 真实证书路径与密码不要提交到仓库。
+          "certpath": "<本地 .cer 路径>",
+          "keyAlias": "<密钥别名>",
+          "keyPassword": "<密钥口令>",
+          "profile": "<本地 .p7b 路径>",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "<本地 .p12 路径>",
+          "storePassword": "<证书库口令>"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compileSdkVersion": "6.0.2(22)",
+        "targetSdkVersion": "5.1.0(18)",
+        "compatibleSdkVersion": "5.0.0(12)",
+        "runtimeOS": "HarmonyOS"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -10,7 +10,6 @@
 
 # Native C++
 entry/.cxx/
-entry/src/main/cpp/types/
 
 # OS
 .DS_Store
@@ -18,3 +17,4 @@ Thumbs.db
 
 # Local config
 local.properties
+build-profile.json5.local
