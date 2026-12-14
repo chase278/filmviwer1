@@ -1,3 +1,4 @@
+import { ZoomPreset, zoomLabel } from './Zoom';
 import { camera } from '@kit.CameraKit';
 import { image } from '@kit.ImageKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -14,17 +15,12 @@ export interface LensEntry {
   label: string;
 }
 
-export interface ZoomPreset {
-  label: string;
-  ratio: number;
-}
-
 function lensLabel(t: camera.CameraType): string {
   switch (t) {
     case camera.CameraType.CAMERA_TYPE_ULTRA_WIDE:
-      return '0.6x';
+      return '超广角';
     case camera.CameraType.CAMERA_TYPE_WIDE_ANGLE:
-      return '1x';
+      return '广角';
     case camera.CameraType.CAMERA_TYPE_TELEPHOTO:
       return '长焦';
     case camera.CameraType.CAMERA_TYPE_TRUE_DEPTH:
@@ -111,7 +107,7 @@ export class CameraController {
   onFrame: (pm: image.PixelMap) => void = () => {
   };
   /** 拍照结果回调：全分辨率原图 */
-  onPhoto: (pm: image.PixelMap) => void = () => {
+  onPhoto: (jpeg: ArrayBuffer) => void = () => {
   };
   constructor(context: common.UIAbilityContext) {
     this.ctx = context;
@@ -230,23 +226,19 @@ export class CameraController {
         this.zoomValue = 1;
       }
 
-      // ── 原生镜头倍率探测 ──
-      // 不同机型的物理长焦倍率差异很大（nova14 Ultra 约 3.7x、Mate80 Pro 约 4x），
-      // 硬编码 2x/3x 在部分机型上会越界或落空。
-      // getFocalLength() 返回当前物理焦距（mm）：变焦跨过物理镜头切换点时它会阶跃，
-      // 沿变焦范围采样一圈就能读出这台设备真实的原生倍率档位。
-      // Read advertised zoom points without moving the lens on startup.
       this.focalSteps = [];
       if (canIUse('SystemCapability.Multimedia.Camera.Core') && typeof sess.getZoomPointInfos === 'function') {
         try {
           const points: camera.ZoomPointInfo[] = sess.getZoomPointInfos();
           for (const point of points) {
-            this.focalSteps.push({ label: point.zoomRatio.toFixed(1) + '×', ratio: point.zoomRatio });
+            this.focalSteps.push({ label: zoomLabel(point.zoomRatio), ratio: point.zoomRatio, mm: point.equivalentFocalLength });
           }
         } catch (e) {
           hilog.warn(DOMAIN, TAG, 'zoom points unavailable');
         }
       }
+      hilog.info(DOMAIN, TAG, 'zoom range %{public}s..%{public}s points %{public}s',
+        String(this.zoomMin), String(this.zoomMax), JSON.stringify(this.focalSteps));
       try {
         sess.setFocusMode(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO);
       } catch (e) {
@@ -466,12 +458,8 @@ export class CameraController {
     try {
       const comp: image.Component = await main.getComponent(image.ComponentType.JPEG);
       if (token !== this.sessionToken) return;
-      const pm: image.PixelMap = await this.jpegToPixelMap(comp.byteBuffer);
-      if (token === this.sessionToken) {
-        this.onPhoto(pm);
-      } else {
-        pm.release().catch(() => {});
-      }
+      // Copy compressed bytes before releasing the camera buffer.
+      this.onPhoto(comp.byteBuffer.slice(0));
     } catch (e) {
       if (token === this.sessionToken) this.onCaptureError();
     } finally {
@@ -496,7 +484,8 @@ export class CameraController {
     }
     try {
       this.sess.setZoomRatio(ratio);
-      this.zoomValue = ratio;
+      this.zoomValue = this.sess.getZoomRatio();
+      hilog.info(DOMAIN, TAG, 'zoom applied %{public}s', String(this.zoomValue));
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'setZoom failed');
     }

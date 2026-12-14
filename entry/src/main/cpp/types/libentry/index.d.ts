@@ -21,7 +21,7 @@
  * @returns 处理后的 RGBA8888 ArrayBuffer
  */
 export function applyAffine(buffer: ArrayBuffer, width: number, height: number,
-  ar: number, br: number, ag: number, bg: number, ab: number, bb: number): Promise<ArrayBuffer>;
+  ar: number, br: number, ag: number, bg: number, ab: number, bb: number, mono?: boolean): Promise<ArrayBuffer>;
 
 /**
  * 统计 RGBA8888 缓冲区各通道直方图。

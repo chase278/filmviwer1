@@ -1,6 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { fileIo, fileUri } from '@kit.CoreFileKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -108,7 +108,7 @@ export class ImageService {
       src, w, h,
       matrix[0], matrix[4] * 255,
       matrix[6], matrix[9] * 255,
-      matrix[12], matrix[14] * 255);
+      matrix[12], matrix[14] * 255, matrix[1] !== 0 || matrix[2] !== 0 || matrix[5] !== 0);
 
     return image.createPixelMap(out, {
       srcPixelFormat: image.PixelMapFormat.RGBA_8888,
@@ -118,64 +118,51 @@ export class ImageService {
     });
   }
 
-  /**
-   * 保存到相册：先写沙箱缓存，再经授权弹窗（showAssetsCreationDialog）落到媒体库。
-   *
-   * 自 API 12 起，保存图片到图库无需申请 ohos.permission.WRITE_IMAGEVIDEO；
-   * 在 API 26 真机上该权限已无法在安装时授予（安装报 9568289）。
-   * 官方方案为 SaveButton 安全控件或本处使用的授权弹窗。
-   */
-  async saveToGallery(pm: image.PixelMap): Promise<boolean> {
-    const packer: image.ImagePacker = image.createImagePacker();
-    const stamp: string = String(Date.now());
-    const path: string = this.ctx.cacheDir + '/filmviewer_' + stamp + '.jpg';
+  // SaveButton delegates temporary write access for a single user-initiated shot.
+  async saveShot(jpeg: ArrayBuffer, matrix: number[] | null): Promise<void> {
+    const helper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
+    let processed: image.PixelMap | null = null;
     try {
-      const f: fileIo.File = fileIo.openSync(path,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      try {
-        await packer.packToFile(pm, f.fd, { format: 'image/jpeg', quality: 95 });
-      } finally {
-        fileIo.closeSync(f);
-      }
-
-      const helper: photoAccessHelper.PhotoAccessHelper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
-      const configs: photoAccessHelper.PhotoCreationConfig[] = [{
-        title: 'filmviewer_' + stamp,
-        fileNameExtension: 'jpg',
-        photoType: photoAccessHelper.PhotoType.IMAGE,
-        subtype: photoAccessHelper.PhotoSubtype.DEFAULT
-      }];
-      const desUris: Array<string> = await helper.showAssetsCreationDialog(
-        [fileUri.getUriFromPath(path)], configs);
-      if (desUris.length === 0) {
-        hilog.warn(DOMAIN, TAG, 'save cancelled by user');
-        return false;
-      }
-
-      // 沙箱文件内容写入媒体库目标 URI
-      const src: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      try {
-        const des: fileIo.File = await fileIo.open(desUris[0], fileIo.OpenMode.WRITE_ONLY);
+      if (matrix !== null) {
+        const source = image.createImageSource(jpeg);
         try {
-          await fileIo.copyFile(src.fd, des.fd);
+          const pm = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+          try {
+            processed = await this.processFinal(pm, matrix);
+          } finally {
+            await pm.release();
+          }
         } finally {
-          fileIo.closeSync(des);
+          await source.release();
+        }
+      }
+      const uri = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, 'jpg');
+      const file = await fileIo.open(uri, fileIo.OpenMode.WRITE_ONLY);
+      try {
+        if (processed === null) {
+          let offset: number = 0;
+          while (offset < jpeg.byteLength) {
+            const count = await fileIo.write(file.fd, offset === 0 ? jpeg : jpeg.slice(offset));
+            if (count <= 0) throw new Error('JPEG write failed');
+            offset += count;
+          }
+        } else {
+          const packer = image.createImagePacker();
+          try {
+            await packer.packToFile(processed, file.fd, { format: 'image/jpeg', quality: 95 });
+          } finally {
+            await packer.release();
+          }
         }
       } finally {
-        fileIo.closeSync(src);
+        await fileIo.close(file);
       }
-      return true;
     } catch (e) {
-      const err: BusinessError = e as BusinessError;
-      hilog.error(DOMAIN, TAG, 'save failed: %{public}d %{public}s', err.code, err.message);
-      throw new Error('gallery save failed');
+      const error = e as BusinessError;
+      hilog.error(DOMAIN, TAG, 'write photo failed %{public}d', error.code);
+      throw new Error('Gallery error ' + error.code);
     } finally {
-      packer.release().catch(() => {});
-      try {
-        fileIo.unlinkSync(path);
-      } catch (e) {
-        // 缓存清理失败不影响结果
-      }
+      if (processed !== null) await processed.release();
     }
   }
 }

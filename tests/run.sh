@@ -12,3 +12,6 @@ done
 cp entry/src/main/ets/common/FilmFilter.ets "$tmp/filter.mjs.ts"
 cp tests/filter.mjs "$tmp/"
 node --experimental-strip-types "$tmp/filter.mjs"
+cp entry/src/main/ets/common/Zoom.ets "$tmp/zoom.mjs.ts"
+cp tests/zoom.mjs "$tmp/"
+node --experimental-strip-types "$tmp/zoom.mjs"

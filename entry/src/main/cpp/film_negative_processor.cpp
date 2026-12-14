@@ -24,9 +24,24 @@ inline uint8_t ClampToByte(float v)
 void FilmNegativeProcessor::ApplyAffine(const uint8_t* src, uint8_t* dst, size_t count,
                                         float ar, float br,
                                         float ag, float bg,
-                                        float ab, float bb)
+                                        float ab, float bb, bool mono)
 {
     if (src == nullptr || dst == nullptr || count == 0) {
+        return;
+    }
+
+    if (mono) {
+        float r[256], g[256], b[256];
+        for (int i = 0; i < 256; ++i) {
+            r[i] = ar * i + br;
+            g[i] = ag * i;
+            b[i] = ab * i;
+        }
+        for (size_t i = 0; i < count; ++i, src += 4, dst += 4) {
+            const uint8_t v = ClampToByte(r[src[0]] + g[src[1]] + b[src[2]]);
+            dst[0] = dst[1] = dst[2] = v;
+            dst[3] = src[3];
+        }
         return;
     }
 

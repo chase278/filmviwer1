@@ -8,6 +8,7 @@ export class FilterParams {
   wbR: number = 1;
   wbG: number = 1;
   wbB: number = 1;
+  mono: boolean = false;
   intensity: number = 1;
   colorAdj: number = 0;
   levelsR: ChannelLevels = new ChannelLevels();
@@ -38,6 +39,13 @@ export function buildFilterMatrix(p: FilterParams): number[] {
   const red: number = k * scale * (1 + warmth);
   const green: number = k * scale;
   const blue: number = k * scale * (1 - warmth);
+  if (p.mono) {
+    // Store the three weighted slopes on the diagonal as well, for the native pass.
+    const a: number = (1 - k - green * p.wbR) * 0.2126;
+    const b: number = (1 - k - green * p.wbG) * 0.7152;
+    const c: number = (1 - k - green * p.wbB) * 0.0722;
+    return [a,b,c,0,green, a,b,c,0,green, a,b,c,0,green, 0,0,0,1,0];
+  }
   return [
     1 - k - red * p.wbR, 0, 0, 0, red,
     0, 1 - k - green * p.wbG, 0, 0, green,

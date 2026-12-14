@@ -1,3 +1,4 @@
+import { makePresets, ZoomPreset, zoomLabel } from '../common/Zoom';
 import { image } from '@kit.ImageKit';
 import {
   abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult
@@ -5,7 +6,7 @@ import {
 import { curves, display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { CameraController, LensEntry, ZoomPreset } from '../common/CameraController';
+import { CameraController, LensEntry } from '../common/CameraController';
 import { ImageService } from '../common/ImageService';
 import { FilterParams, buildFilterMatrix, identityMatrix } from '../common/FilmFilter';
 import { GlassDock, FilmMark } from '../components/GlassPanel';
@@ -40,6 +41,15 @@ struct Index {
   private shotMatrix: number[] | null = null;
   private resumeCamera: boolean = false;
   @State wide: boolean = false;
+  @State mono: boolean = false;
+  @State guide: number = 0;
+  @State delay: boolean = false;
+  @State countdown: number = 0;
+  @State pending: number = 0;
+  private saving: Promise<void> = Promise.resolve();
+  private delayTimer: number = -1;
+  private shotStart: number = 0;
+  private pinchStart: number = 1;
   @State grid: boolean = false;
   @State presets: ZoomPreset[] = [];
   @State starting: boolean = false;
@@ -115,8 +125,8 @@ struct Index {
       }
     };
     // 拍照：全分辨率原图
-    this.cam.onPhoto = (pm: image.PixelMap): void => {
-      this.onPhotoReady(pm);
+    this.cam.onPhoto = (jpeg: ArrayBuffer): void => {
+      this.onPhotoReady(jpeg);
     };
   }
 
@@ -152,6 +162,8 @@ struct Index {
 
   private teardown(): void {
     this.epoch++;
+    clearInterval(this.delayTimer);
+    this.countdown = 0;
     clearTimeout(this.sampleTimer);
     clearTimeout(this.photoTimer);
     this.sampleTimer = -1;
@@ -234,7 +246,7 @@ struct Index {
       if (id !== this.epoch) return;
       this.cam.filterEnabled = this.isNeg && !this.showSettings;
       this.syncZoom();
-      this.presets = this.zoomPresets();
+      this.presets = makePresets(this.zoomMin, this.zoomMax, this.cam.focalSteps);
       this.resizeViewfinder();
       this.started = true;
       this.status = this.hasWb ? '片基已校准' : '将透明片基对准中央方框';
@@ -279,98 +291,23 @@ struct Index {
     }
     this.viewW = Math.round(w);
     this.viewH = Math.round(h);
-    // surface 必须与旋转后的显示尺寸一致，否则相机把横向帧铺进竖向 surface 会变形
-    this.xCtl.setXComponentSurfaceRect({
-      surfaceWidth: size[0],
-      surfaceHeight: size[1]
-    });
+    // Let ArkUI size the surface from the actual view bounds in physical pixels.
     hilog.info(DOMAIN, TAG,
       'viewfinder: stream=%{public}dx%{public}d display=%{public}dx%{public}d box=%{public}dx%{public}d',
       this.cam.prevW, this.cam.prevH, size[0], size[1], this.viewW, this.viewH);
   }
 
   // ── 镜头与变焦 ──────────────────────────────────────────
-  private zoomPresets(): Array<ZoomPreset> {
-    const arr: Array<ZoomPreset> = [];
-    if (this.lensIdx < 0 || this.lensIdx >= this.lenses.length) {
-      arr.push({ label: '1x', ratio: 1 });
-      return arr;
-    }
-    const lo: number = this.zoomMin;
-    const hi: number = this.zoomMax;
-    const picked: Array<number> = [];
-
-    // 探测到两个及以上焦距阶跃，才认为拿到了真实的原生倍率
-    const steps: Array<ZoomPreset> = this.cam !== null ? this.cam.focalSteps : [];
-    if (steps.length >= 2) {
-      for (const s of steps) {
-        if (s.ratio >= lo - 0.01 && s.ratio <= hi + 0.01 &&
-          !picked.some((p: number): boolean => Math.abs(p - s.ratio) < 0.05)) {
-          picked.push(s.ratio);
-        }
-      }
-    }
-
-    // 探测不到（焦距恒定）或档位太少：退回基础三档
-    if (picked.length < 2) {
-      picked.length = 0;
-      const basic: Array<number> = [0.6, 1, 3];
-      for (const r of basic) {
-        if (r >= lo - 0.01 && r <= hi + 0.01) {
-          picked.push(r);
-        }
-      }
-    }
-
-    // 兜底：基础三档全被范围排除时，至少保证有 1x 可用
-    if (lo <= 1 && hi >= 1 && !picked.some((r: number) => Math.abs(r - 1) < 0.05)) picked.push(1);
-    if (picked.length === 0) {
-      picked.push(Math.min(Math.max(1, lo), hi));
-    }
-    picked.sort((a: number, b: number): number => a - b);
-
-    // 探测档位过多时抽稀，但始终保留 1x
-    let list: Array<number> = picked;
-    const MAX: number = 5;
-    if (list.length > MAX) {
-      const thinned: Array<number> = [list[0]];
-      const step: number = (list.length - 1) / (MAX - 1);
-      for (let i = 1; i < MAX - 1; i++) {
-        thinned.push(list[Math.round(i * step)]);
-      }
-      thinned.push(list[list.length - 1]);
-      if (lo <= 1 && hi >= 1 && !thinned.some((r: number): boolean => Math.abs(r - 1) < 0.05)) {
-        let replaceIdx: number = -1;
-        let best: number = Number.MAX_VALUE;
-        for (let i = 1; i < thinned.length - 1; i++) {
-          const d: number = Math.abs(thinned[i] - 1);
-          if (d < best) {
-            best = d;
-            replaceIdx = i;
-          }
-        }
-        if (replaceIdx >= 0) {
-          thinned[replaceIdx] = 1;
-        } else {
-          thinned.splice(1, 0, 1);
-        }
-        thinned.sort((a: number, b: number): number => a - b);
-      }
-      list = thinned;
-    }
-
-    for (const r of list) {
-      const label: string = Number.isInteger(r) ? r + '×' : r.toFixed(1) + '×';
-      arr.push({ label: label, ratio: r });
-    }
-    return arr;
+  private zoomCaption(): string {
+    const active = this.presets.find((p: ZoomPreset) => Math.abs(p.ratio - this.zoomValue) < 0.005);
+    return zoomLabel(this.zoomValue) + (active && active.mm > 0 ? '  ·  ' + Math.round(active.mm) + ' mm' : '');
   }
 
   private applyZoom(ratio: number): void {
     if (this.cam === null) {
       return;
     }
-    this.cam.setZoom(ratio);
+    this.cam.setZoom(Math.max(this.zoomMin, Math.min(this.zoomMax, ratio)));
     this.zoomValue = this.cam.zoomValue;
   }
 
@@ -476,6 +413,7 @@ struct Index {
   }
 
   private adjust(intensity: number, warmth: number): void {
+    this.params.mono = this.mono;
     this.params.intensity = this.negIntensity = intensity;
     this.params.colorAdj = this.colorAdj = warmth;
     this.filterMatrix = buildFilterMatrix(this.params);
@@ -506,9 +444,29 @@ struct Index {
   }
 
   private doCapture(): void {
-    if (!this.started || this.capturing || this.sampling || this.cam === null) return;
-    this.shotMatrix = this.isNeg ? buildFilterMatrix(this.params) : null;
+    if (!this.started || this.capturing || this.sampling || this.pending >= 2 || this.cam === null) return;
     this.capturing = true;
+    if (this.delay) {
+      this.countdown = 2;
+      this.delayTimer = setInterval(() => {
+        this.countdown--;
+        if (this.countdown === 0) {
+          clearInterval(this.delayTimer);
+          this.shoot();
+        }
+      }, 1000);
+    } else {
+      this.shoot();
+    }
+  }
+
+  private shoot(): void {
+    if (this.cam === null || !this.started) {
+      this.capturing = false;
+      return;
+    }
+    this.shotStart = Date.now();
+    this.shotMatrix = this.isNeg ? buildFilterMatrix(this.params) : null;
     this.status = '正在拍摄…';
     this.photoTimer = setTimeout(() => {
       if (this.cam !== null) this.cam.onCaptureError();
@@ -516,30 +474,33 @@ struct Index {
     this.cam.capture();
   }
 
-  private async onPhotoReady(pm: image.PixelMap): Promise<void> {
-    if (this.imgSvc === null || this.photoTimer === -1) {
-      pm.release().catch(() => {});
-      return;
-    }
+  private onPhotoReady(jpeg: ArrayBuffer): void {
+    if (this.imgSvc === null || this.photoTimer === -1) return;
     clearTimeout(this.photoTimer);
     this.photoTimer = -1;
     const id: number = this.epoch;
-    let out: image.PixelMap = pm;
-    try {
-      if (this.shotMatrix !== null) {
-        this.status = '正在转正…';
-        out = await this.imgSvc.processFinal(pm, this.shotMatrix);
-        pm.release().catch(() => {});
+    const service: ImageService = this.imgSvc;
+    const matrix: number[] | null = this.shotMatrix;
+    const start: number = this.shotStart;
+    const ready: number = Date.now();
+    this.pending++;
+    this.capturing = false;
+    this.status = '正在保存…';
+    // Serialize large decodes, allowing another shutter event while the first shot saves.
+    this.saving = this.saving.then(async () => {
+      try {
+        await service.saveShot(jpeg, matrix);
+        hilog.info(DOMAIN, TAG, 'saved filter=%{public}d capture=%{public}d total=%{public}d ms',
+          matrix === null ? 0 : 1, ready - start, Date.now() - start);
+        if (id === this.epoch && !this.capturing) this.status = this.pending > 1 ? '正在保存…' : '已保存到相册';
+      } catch (e) {
+        const error = e as BusinessError;
+        hilog.error(DOMAIN, TAG, 'gallery save failed %{public}d', error.code);
+        if (id === this.epoch) this.status = '保存失败，请检查相册授权和存储空间';
+      } finally {
+        this.pending--;
       }
-      if (id !== this.epoch) return;
-      const ok: boolean = await this.imgSvc.saveToGallery(out);
-      if (id === this.epoch) this.status = ok ? '已保存到相册' : '已取消保存';
-    } catch (e) {
-      if (id === this.epoch) this.status = '照片处理或保存失败';
-    } finally {
-      out.release().catch(() => {});
-      if (id === this.epoch) this.capturing = false;
-    }
+    });
   }
 
   @Builder
@@ -573,7 +534,10 @@ struct Index {
         Text(this.status).fontSize(12).fontColor(Palette.TEXT2).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Button(this.grid ? '隐藏网格' : '网格')
+      Button(this.delay ? '2 秒' : '即时').height(44).padding(8).fontSize(13)
+        .fontColor(this.delay ? Palette.ACCENT : Palette.TEXT2).backgroundColor(Color.Transparent)
+        .onClick(() => { this.delay = !this.delay; })
+      Button('网格')
         .height(44).fontSize(13).fontColor(this.grid ? Palette.ACCENT : Palette.TEXT2)
         .backgroundColor(this.grid ? Palette.ACCENT_SOFT : Color.Transparent)
         .onClick(() => { this.grid = !this.grid; })
@@ -582,12 +546,26 @@ struct Index {
     }.width('100%').height(56).padding({ left: 16, right: 12 })
   }
 
+  private guideRatio(): number {
+    if (this.guide === 1) return 1;
+    return this.viewW > this.viewH ? 1.5 : 2 / 3;
+  }
+
+  private guideWidth(): number {
+    return Math.min(this.viewW, this.viewH * this.guideRatio()) * 0.96;
+  }
+
+  private guideHeight(): number {
+    return this.guideWidth() / this.guideRatio();
+  }
+
   @Builder
   finder() {
     Stack() {
       Stack() {
-        XComponent({ id: 'prev', type: XComponentType.SURFACE, controller: this.xCtl })
+        XComponent({ id: 'prev', type: XComponentType.TEXTURE, controller: this.xCtl })
           .width(this.viewW).height(this.viewH)
+          .borderRadius(14).clip(true)
           .onLoad(() => this.onXCompLoad())
         if (this.isNeg && this.framePm !== null) {
           Image(this.framePm)
@@ -597,24 +575,40 @@ struct Index {
             .colorFilter(new ColorFilter(this.filterMatrix)).interpolation(ImageInterpolation.None)
         }
         if (this.started) {
-          if (this.grid) {
-            ForEach([1, 2], (i: number) => {
-              Row().height('100%').width(1).backgroundColor('#6BFFFFFF')
-                .position({ x: this.viewW * i / 3, y: 0 })
-              Row().width('100%').height(1).backgroundColor('#6BFFFFFF')
-                .position({ x: 0, y: this.viewH * i / 3 })
-            })
+          if (this.grid || this.guide > 0) {
+            Stack() {
+              if (this.grid) {
+                Row().height('100%').width(1).backgroundColor('#88FFFFFF').position({ x: '33.33%', y: 0 })
+                Row().height('100%').width(1).backgroundColor('#88FFFFFF').position({ x: '66.67%', y: 0 })
+                Row().width('100%').height(1).backgroundColor('#88FFFFFF').position({ x: 0, y: '33.33%' })
+                Row().width('100%').height(1).backgroundColor('#88FFFFFF').position({ x: 0, y: '66.67%' })
+              }
+              if (this.guide > 0) {
+                Row().width(this.guideWidth()).height(this.guideHeight())
+                  .border({ width: 1.5, color: '#FFE0A8' })
+              }
+            }.width('100%').height('100%').clip(true).borderRadius(14)
+              .hitTestBehavior(HitTestMode.None)
+          }
+          if (this.countdown > 0) {
+            Text(String(this.countdown)).fontSize(52).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
+              .backgroundColor('#80000000').borderRadius(40).width(80).height(80).textAlign(TextAlign.Center)
           }
           if (!this.hasWb || !this.isNeg || this.sampling) {
             Row().width('12%').height('12%').borderRadius(4)
               .border({ width: 1.5, color: '#FFD799' }).outline({ width: 1, color: '#80000000' })
           }
-          Text((this.isNeg ? '转正' : '原片') + '   ' + this.zoomValue.toFixed(1) + '×')
+          Text((this.isNeg ? (this.mono ? '黑白' : '转正') : '原片') + '   ' + this.zoomCaption())
             .fontSize(12).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
             .padding({ top: 6, bottom: 6, left: 12, right: 12 })
             .backgroundColor('#A0121416').borderRadius(16).position({ x: 10, y: 10 })
         }
       }.width(this.viewW).height(this.viewH).borderRadius(14).clip(true)
+        .gesture(PinchGesture().onActionStart(() => {
+          this.pinchStart = this.zoomValue;
+        }).onActionUpdate((e: GestureEvent) => {
+          if (this.started && !this.capturing) this.applyZoom(this.pinchStart * e.scale);
+        }))
     }.layoutWeight(1).clip(true)
     .width(this.wide ? undefined : '100%').height(this.wide ? '100%' : undefined)
     .onAreaChange((_old: Area, now: Area) => {
@@ -651,9 +645,9 @@ struct Index {
             ForEach(this.presets, (preset: ZoomPreset) => {
               Button(preset.label).height(44).constraintSize({ minWidth: 44 })
                 .padding({ left: 10, right: 10 }).fontSize(14).fontWeight(FontWeight.Medium)
-                .backgroundColor(Math.abs(this.zoomValue - preset.ratio) < 0.05 ?
+                .backgroundColor(Math.abs(this.zoomValue - preset.ratio) < 0.005 ?
                   Palette.ACCENT_SOFT : Color.Transparent)
-                .fontColor(Math.abs(this.zoomValue - preset.ratio) < 0.05 ? Palette.ACCENT : Palette.TEXT2)
+                .fontColor(Math.abs(this.zoomValue - preset.ratio) < 0.005 ? Palette.ACCENT : Palette.TEXT2)
                 .onClick(() => this.applyZoom(preset.ratio))
             }, (preset: ZoomPreset) => preset.ratio.toString())
           }
@@ -670,8 +664,19 @@ struct Index {
       }.width('100%')
       if (this.tuning) {
         Column() {
+          Row({ space: 6 }) {
+            Button(this.mono ? '黑白负片' : '彩色负片').height(40).fontSize(13)
+              .fontColor(Palette.ACCENT).backgroundColor(Palette.ACCENT_SOFT)
+              .onClick(() => {
+                this.mono = !this.mono;
+                this.adjust(this.negIntensity, this.colorAdj);
+              })
+            Text(this.mono ? '点击切换为彩色' : '点击切换为黑白').fontSize(12).fontColor(Palette.TEXT2)
+          }.width('100%')
           this.adjustment(false)
-          this.adjustment(true)
+          if (!this.mono) {
+            this.adjustment(true)
+          }
         }.width('100%').padding({ left: 8, right: 8 })
       }
       Divider().color(Palette.CHIP_BORDER).margin({ top: 8, bottom: 10 })
@@ -682,15 +687,23 @@ struct Index {
           .backgroundColor(this.hasWb ? Palette.CHIP_BG : Palette.ACCENT)
           .enabled(!this.sampling && !this.capturing)
           .accessibilityText('采样中央片基').onClick(() => this.requestSample())
-        Button({ type: ButtonType.Circle }) {
-          Row().width(56).height(56).borderRadius(28)
-            .backgroundColor(this.capturing ? Palette.ACCENT : Palette.TEXT1)
-            .scale({ x: this.capturing ? 0.8 : 1, y: this.capturing ? 0.8 : 1 })
-            .animation({ curve: curves.springMotion(0.28, 0.9) })
-        }.width(72).height(72).backgroundColor(Color.Transparent)
-        .border({ width: 3, color: Palette.TEXT1 }).padding(0)
-        .enabled(!this.capturing && !this.sampling).accessibilityText('拍照并保存')
-        .onClick(() => this.doCapture())
+        if (this.capturing || this.sampling || this.pending >= 2) {
+          Stack() {
+            LoadingProgress().width(30).height(30).color(Palette.ACCENT)
+          }.width(68).height(68)
+        } else {
+          SaveButton({ icon: SaveIconStyle.LINES, buttonType: ButtonType.Circle })
+          .width(68).height(68).iconColor(Palette.ON)
+          .backgroundColor(Palette.ACCENT)
+          .onClick((_event: ClickEvent, result: SaveButtonOnClickResult) => {
+            if (result === SaveButtonOnClickResult.SUCCESS) {
+              this.doCapture();
+            } else {
+              this.status = '未获相册保存授权，未拍摄';
+              hilog.warn(DOMAIN, TAG, 'save button result %{public}d', result);
+            }
+          })
+        }
         Button(this.isNeg ? '看原片' : '转正').height(48).layoutWeight(1).padding(4).fontSize(15)
           .backgroundColor(this.isNeg ? Palette.ACCENT_SOFT : Palette.CHIP_BG)
           .fontColor(this.isNeg ? Palette.ACCENT : Palette.TEXT1)
@@ -721,11 +734,25 @@ struct Index {
                 })
             })
           }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(28)
+          Text('画幅辅助线 · 仅构图，不裁切照片').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
+          Row() {
+            ForEach(['关闭', '方形 1:1', '135 · 3:2'], (label: string, index: number) => {
+              Button(label).height(44).fontSize(13).layoutWeight(1).padding(4)
+                .backgroundColor(this.guide === index ? Palette.ACCENT : Color.Transparent)
+                .fontColor(this.guide === index ? Palette.ON : Palette.TEXT1)
+                .onClick(() => { this.guide = index; })
+            })
+          }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(26)
+          Row() {
+            Text('防抖延时 · 2 秒').fontSize(15).fontColor(Palette.TEXT1).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.delay }).selectedColor(Palette.ACCENT)
+              .onChange((v: boolean) => { this.delay = v; })
+          }.width('100%').height(48)
           Text('翻拍提示').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 16 })
           Column({ space: 12 }) {
             Text('把胶片放在均匀的背光上，保持镜头与胶片平行。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
             Text('将画面之间透明的片基对准中央方框，轻点「采样」。更换胶卷或光源后，请重新采样。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
-            Text('转正后可调节强度与色温。快门会按当前模式拍摄，确认保存后照片会写入相册。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
+            Text('双指捏合可连续变焦。调色中可切换黑白负片。轻点中央保存按钮即可拍照并写入相册，首次使用需授权。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
           }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(22)
           .backgroundColor(Palette.CHIP_BG)
           Text('FilmViewer   /   2.0.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })

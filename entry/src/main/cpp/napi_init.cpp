@@ -56,6 +56,7 @@ struct AffineWork {
     uint8_t* pixels = nullptr;
     size_t count = 0;
     float ar = 1, br = 0, ag = 1, bg = 0, ab = 1, bb = 0;
+    bool mono = false;
     bool ok = false;
 };
 
@@ -67,7 +68,7 @@ void AffineExecute(napi_env, void* data)
     }
     FilmNegativeProcessor::ApplyAffine(
         w->pixels, w->pixels, w->count,
-        w->ar, w->br, w->ag, w->bg, w->ab, w->bb);
+        w->ar, w->br, w->ag, w->bg, w->ab, w->bb, w->mono);
     w->ok = true;
 }
 
@@ -101,8 +102,8 @@ void AffineComplete(napi_env env, napi_status status, void* data)
  */
 napi_value ApplyAffine(napi_env env, napi_callback_info info)
 {
-    size_t argc = 9;
-    napi_value args[9];
+    size_t argc = 10;
+    napi_value args[10];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc < 9) {
         napi_throw_type_error(env, nullptr, "applyAffine expects 9 arguments");
@@ -133,6 +134,7 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
     }
 
     auto* w = new AffineWork();
+    if (argc >= 10) napi_get_value_bool(env, args[9], &w->mono);
     w->count = static_cast<size_t>(width) * static_cast<size_t>(height);
     w->ar = static_cast<float>(ar); w->br = static_cast<float>(br);
     w->ag = static_cast<float>(ag); w->bg = static_cast<float>(bg);

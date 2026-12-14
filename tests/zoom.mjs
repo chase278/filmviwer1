@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import { makePresets } from './zoom.mjs.ts';
+const ratios=(lo,hi,points=[])=>makePresets(lo,hi,points).map(p=>p.ratio);
+const pts=[{ratio:1,mm:24},{ratio:3.7,mm:89},{ratio:3.7,mm:89}];
+assert.deepEqual(ratios(.5,50,pts),[.5,1,3.7]);
+assert.deepEqual(ratios(.625,20),[.625,1,2,3]);
+assert.deepEqual(ratios(1,1,pts),[1]);
+assert.deepEqual(ratios(.7,1.8,pts),[.7,1,1.8]);
+assert.equal(makePresets(.5,50,pts)[1].mm,24);
+console.log('Zoom ranges, minimum, duplicate points and equivalent mm OK');
+
+assert.deepEqual(ratios(.55,100,pts),[.55,1,3.7]);

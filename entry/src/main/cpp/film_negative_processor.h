@@ -21,7 +21,7 @@ public:
     static void ApplyAffine(const uint8_t* src, uint8_t* dst, size_t count,
                             float ar, float br,
                             float ag, float bg,
-                            float ab, float bb);
+                            float ab, float bb, bool mono = false);
 
     /**
      * 统计 RGBA8888 缓冲区的各通道直方图，用于求色阶百分位。

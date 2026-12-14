@@ -18,3 +18,10 @@ mixed.forEach((x,i)=>assert(Math.abs(x-(mid[i]+warm[i])/2)<1e-8));
 p.intensity=0;
 assert.deepEqual(buildFilterMatrix(p),identityMatrix());
 console.log('Filter: base, neutral, warmth, intensity OK');
+
+p.intensity=1;
+p.mono=true;
+const mono=buildFilterMatrix(p);
+for (const i of [5,10]) assert.deepEqual(mono.slice(i,i+5),mono.slice(0,5));
+assert(Math.abs(mono[0]*222+mono[1]*166+mono[2]*91+mono[4]*255)<1e-6);
+console.log('Monochrome matrix OK');

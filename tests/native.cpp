@@ -55,5 +55,8 @@ int main(int argc, char**) {
     Film::ApplyAffine(raw.data(),result.data(),3,-1,255,2,0,1,-100);
     Film::ApplyAffine(raw.data(),raw.data(),3,-1,255,2,0,1,-100);
     assert(raw==result && raw[0]==255 && raw[3]==77 && raw[5]==255 && raw[6]==100);
+    Bytes mono={255,0,0,128,0,255,0,232};
+    Film::ApplyAffine(mono.data(),mono.data(),2,0.2126f,0,0.7152f,0,0.0722f,0,true);
+    assert(mono==Bytes({54,54,54,128,182,182,182,232}));
     puts("NV21, affine, histogram, sampling OK");
 }
