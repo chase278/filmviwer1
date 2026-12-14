@@ -560,9 +560,6 @@ struct Index {
         Text(this.status).fontSize(12).fontColor(Palette.TEXT2).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Button(this.delay ? '2 秒' : '即时').height(44).padding(8).fontSize(13)
-        .fontColor(this.delay ? Palette.ACCENT : Palette.TEXT2).backgroundColor(Color.Transparent)
-        .onClick(() => { this.delay = !this.delay; })
       Button('网格')
         .height(44).fontSize(13).fontColor(this.grid ? Palette.ACCENT : Palette.TEXT2)
         .backgroundColor(this.grid ? Palette.ACCENT_SOFT : Color.Transparent)
@@ -782,11 +779,15 @@ struct Index {
                 .onClick(() => { this.guideChoice = index; })
             })
           }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(26)
-          Row() {
-            Text('防抖延时 · 2 秒').fontSize(15).fontColor(Palette.TEXT1).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.delay }).selectedColor(Palette.ACCENT)
-              .onChange((v: boolean) => { this.delay = v; })
-          }.width('100%').height(48)
+          Text('快门定时').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
+          Row({ space: 4 }) {
+            ForEach(['即时', '延时 2 秒'], (label: string, index: number) => {
+              Button(label).height(44).fontSize(14).layoutWeight(1).padding(4)
+                .backgroundColor(this.delay === (index === 1) ? Palette.ACCENT : Color.Transparent)
+                .fontColor(this.delay === (index === 1) ? Palette.ON : Palette.TEXT1)
+                .onClick(() => { this.delay = index === 1; })
+            })
+          }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(26)
           Text('翻拍提示').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 16 })
           Column({ space: 12 }) {
             Text('把胶片放在均匀的背光上，保持镜头与胶片平行。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
