@@ -17,8 +17,8 @@ const LEVEL_HIGH_PCT: number = 0.995;
 /** 直方图采样步长：每 3 个像素取 1 个，统计量足够且开销降到 1/3 */
 const HIST_STRIDE: number = 3;
 
-/** 片基采样区域占画面边长的比例 */
-const CAST_REGION: number = 0.12;
+/** 片基采样框半边长占比，与取景框的 12% 标线一致 */
+const CAST_REGION: number = 0.06;
 
 /** 片基色采样结果 */
 interface CastSample {
@@ -40,13 +40,13 @@ export class ImageService {
 
   /**
    * 采样片基色（橙色遮罩）并统计色阶，一次完成。
-   * 取画面中心偏上的区域作为片基估计点。
+   * 取画面中心的区域作为片基估计点。
    */
   async sampleFilmBase(pm: image.PixelMap, params: FilterParams): Promise<void> {
     const info: image.ImageInfo = await pm.getImageInfo();
     const w: number = info.size.width;
     const h: number = info.size.height;
-    const buf: ArrayBuffer = await this.readRgba(pm, w, h);
+    const buf: ArrayBuffer = await this.readRgba(pm, info);
 
     // ── 片基色：画面中心区域取反均值 ──
     const rw: number = Math.max(8, Math.round(w * CAST_REGION));
@@ -54,8 +54,11 @@ export class ImageService {
     const cx: number = Math.round(w / 2);
     const cy: number = Math.round(h / 2);
     const cast: CastSample = native.sampleInverted(
-      buf, w, h, cx - rw, cy - rh, cx + rw, cy + rh);
+      buf, w, h, cx - rw, cy - rh, cx + rw - 1, cy + rh - 1);
 
+    if (Math.max(cast.r, cast.g, cast.b) > 223) {
+      throw new Error('film base too dark');
+    }
     const gains: number[] = wbFromCast(cast.r, cast.g, cast.b);
     params.wbR = gains[0];
     params.wbG = gains[1];
@@ -81,12 +84,11 @@ export class ImageService {
    * 相机解码结果在部分设备上是 BGRA_8888，按 RGBA 处理会红蓝互换。
    * 这里做一次格式检查，非 RGBA 时明确报错而不是静默出错色。
    */
-  private async readRgba(pm: image.PixelMap, w: number, h: number): Promise<ArrayBuffer> {
-    const info: image.ImageInfo = await pm.getImageInfo();
+  private async readRgba(pm: image.PixelMap, info: image.ImageInfo): Promise<ArrayBuffer> {
     if (info.pixelFormat !== image.PixelMapFormat.RGBA_8888) {
       throw new Error('unexpected pixel format: ' + info.pixelFormat);
     }
-    const buf: ArrayBuffer = new ArrayBuffer(w * h * 4);
+    const buf: ArrayBuffer = new ArrayBuffer(info.size.width * info.size.height * 4);
     await pm.readPixelsToBuffer(buf);
     return buf;
   }
@@ -99,7 +101,7 @@ export class ImageService {
     const info: image.ImageInfo = await pm.getImageInfo();
     const w: number = info.size.width;
     const h: number = info.size.height;
-    const src: ArrayBuffer = await this.readRgba(pm, w, h);
+    const src: ArrayBuffer = await this.readRgba(pm, info);
 
     // 矩阵第 5 列是归一化偏移，换算回 0–255 量纲
     const out: ArrayBuffer = await native.applyAffine(
@@ -166,9 +168,9 @@ export class ImageService {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'save failed: %{public}d %{public}s', err.code, err.message);
-      return false;
+      throw new Error('gallery save failed');
     } finally {
-      packer.release();
+      packer.release().catch(() => {});
       try {
         fileIo.unlinkSync(path);
       } catch (e) {

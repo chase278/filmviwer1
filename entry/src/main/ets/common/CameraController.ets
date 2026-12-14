@@ -34,15 +34,7 @@ function lensLabel(t: camera.CameraType): string {
   }
 }
 
-/** 预览 Profile 目标像素数上限：够清晰又不拖慢每帧 PixelMap 构建 */
 const PREVIEW_MAX_PX: number = 2_100_000;
-/**
- * 滤镜预览通道的目标像素数。
- *
- * 取景器（XComponent）直出，保持高清；叠在上面的 GPU 滤镜层只需要「看得清」，
- * 每帧成本与像素数成正比（NV21 → RGBA 转换 + 上屏），因此单独降到约 0.7MP，
- * 实测可把滤镜帧率从约 8 fps 提到接近 20 fps，而肉眼几乎无差别。
- */
 const FILTER_PREVIEW_PX: number = 700_000;
 
 /** 拍照 Profile 目标像素数 */
@@ -55,21 +47,18 @@ const PM_POOL_MAX: number = 4;
  * 选取最接近目标像素数、且宽高比接近 4:3 / 3:4 的 Profile。
  */
 function pickProfile(profiles: Array<camera.Profile>, targetPx: number, maxPx: number): camera.Profile {
+  if (profiles.length === 0) {
+    throw new Error('No compatible camera profile');
+  }
   let best: camera.Profile = profiles[0];
   let bestScore: number = Number.MAX_VALUE;
   for (const p of profiles) {
-    const r: number = p.size.width / p.size.height;
-    const d: number = Math.min(Math.abs(r - 0.75), Math.abs(r - 1.333));
-    if (d > 0.15) {
-      continue;
-    }
     const px: number = p.size.width * p.size.height;
-    if (px > maxPx) {
-      continue;
-    }
-    const s: number = Math.abs(px - targetPx) + d * 50_000_000;
-    if (s < bestScore) {
-      bestScore = s;
+    const ratio: number = Math.max(p.size.width, p.size.height) / Math.min(p.size.width, p.size.height);
+    const score: number = (px > maxPx ? 100 : 0) + Math.abs(ratio - 4 / 3) * 6 +
+      Math.abs(Math.log(px / targetPx));
+    if (score < bestScore) {
+      bestScore = score;
       best = p;
     }
   }
@@ -95,8 +84,9 @@ export class CameraController {
   private imgRcv: image.ImageReceiver | null = null;
   private surfId: string = '';
   private ctx: common.UIAbilityContext;
-  private ctxRef: common.UIAbilityContext;
-
+  filterEnabled: boolean = false;
+  sampleRequested: boolean = false;
+  onCaptureError: () => void = () => {};
   /** 会话代数：每次 buildSession 自增，回调据此丢弃过期帧 */
   private sessionToken: number = 0;
   private frameBusy: boolean = false;
@@ -117,34 +107,18 @@ export class CameraController {
   zoomMin: number = 1;
   zoomMax: number = 5;
   zoomValue: number = 1;
-  /** 当前物理焦距（mm），0 表示读取不到 */
-  focalLength: number = 0;
-  /** 1x 基准焦距（mm），用于换算原生倍率 */
-  baseFocal: number = 0;
-  /** 沿变焦范围探测到的物理焦距阶跃点：原生倍率档位 */
   focalSteps: Array<ZoomPreset> = [];
-
-  /** 每帧回调：把原生构建好的 PixelMap 交给 UI，CPU 零像素循环 */
   onFrame: (pm: image.PixelMap) => void = () => {
   };
   /** 拍照结果回调：全分辨率原图 */
   onPhoto: (pm: image.PixelMap) => void = () => {
   };
-  /** 物理镜头自动切换回调：参数为切换后的物理焦距（mm） */
-  onLensSwitch: (focal: number) => void = () => {
-  };
-
   constructor(context: common.UIAbilityContext) {
     this.ctx = context;
-    this.ctxRef = context;
   }
 
   setSurfaceId(id: string): void {
     this.surfId = id;
-  }
-
-  getSurfaceId(): string {
-    return this.surfId;
   }
 
   /** 列出后置镜头，默认选中广角 */
@@ -186,7 +160,7 @@ export class CameraController {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'buildSession failed: %{public}d %{public}s', err.code, err.message);
-      this.release();
+      if (token === this.sessionToken) this.release();
       throw new Error('buildSession failed');
     }
   }
@@ -197,14 +171,16 @@ export class CameraController {
       this.camIn = mgr.createCameraInput(dev);
       await this.camIn.open();
 
-      const modes: Array<camera.SceneMode> = mgr.getSupportedSceneModes(dev);
-      const mode: camera.SceneMode = modes.length > 0 ? modes[0] : camera.SceneMode.NORMAL_PHOTO;
+      if (token !== this.sessionToken) return;
+      const mode: camera.SceneMode = camera.SceneMode.NORMAL_PHOTO;
       const cap: camera.CameraOutputCapability = mgr.getSupportedOutputCapability(dev, mode);
-
-      const pp: camera.Profile = pickProfile(cap.previewProfiles, PREVIEW_MAX_PX, PREVIEW_MAX_PX);
-      const fp: camera.Profile = pickProfile(cap.photoProfiles, PHOTO_TARGET_PX, 64_000_000);
-      // 滤镜通道单独用小分辨率：取景器保持高清，滤镜层降像素换帧率
-      const fpp: camera.Profile = pickProfile(cap.previewProfiles, FILTER_PREVIEW_PX, PREVIEW_MAX_PX);
+      const preview: camera.Profile[] = cap.previewProfiles.filter((p: camera.Profile) =>
+        p.format === camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP);
+      const photos: camera.Profile[] = cap.photoProfiles.filter((p: camera.Profile) =>
+        p.format === camera.CameraFormat.CAMERA_FORMAT_JPEG);
+      const pp: camera.Profile = pickProfile(preview, PREVIEW_MAX_PX, PREVIEW_MAX_PX);
+      const fp: camera.Profile = pickProfile(photos, PHOTO_TARGET_PX, 64_000_000);
+      const fpp: camera.Profile = pickProfile(preview, FILTER_PREVIEW_PX, PREVIEW_MAX_PX);
       this.prevW = pp.size.width;
       this.prevH = pp.size.height;
       this.filterW = fpp.size.width;
@@ -214,7 +190,7 @@ export class CameraController {
 
       this.imgRcv = image.createImageReceiver(
         { width: fpp.size.width, height: fpp.size.height },
-        image.ImageFormat.JPEG, 8
+        image.ImageFormat.JPEG, 4
       );
       const rcv: image.ImageReceiver = this.imgRcv;
       rcv.on('imageArrival', () => {
@@ -223,7 +199,6 @@ export class CameraController {
       const rcvSurfId: string = await rcv.getReceivingSurfaceId();
       if (token !== this.sessionToken) {
         // 期间已被 release，直接放弃
-        this.release();
         return;
       }
       this.prevOutCap = mgr.createPreviewOutput(fpp, rcvSurfId);
@@ -232,21 +207,15 @@ export class CameraController {
       const sess: camera.PhotoSession = mgr.createSession(mode) as camera.PhotoSession;
       this.sess = sess;
       sess.beginConfig();
-      try {
-        sess.preconfig(camera.PreconfigType.PRECONFIG_HIGH_QUALITY,
-          camera.PreconfigRatio.PRECONFIG_RATIO_4_3);
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'preconfig unsupported');
-      }
       sess.addInput(this.camIn);
       sess.addOutput(this.prevOutDisp);
       sess.addOutput(this.prevOutCap);
       sess.addOutput(this.photoOut);
       await sess.commitConfig();
+      if (token !== this.sessionToken) return;
       await sess.start();
 
       if (token !== this.sessionToken) {
-        this.release();
         return;
       }
 
@@ -257,7 +226,7 @@ export class CameraController {
         this.zoomValue = sess.getZoomRatio();
       } catch (e) {
         this.zoomMin = 1;
-        this.zoomMax = 5;
+        this.zoomMax = 1;
         this.zoomValue = 1;
       }
 
@@ -266,36 +235,18 @@ export class CameraController {
       // 硬编码 2x/3x 在部分机型上会越界或落空。
       // getFocalLength() 返回当前物理焦距（mm）：变焦跨过物理镜头切换点时它会阶跃，
       // 沿变焦范围采样一圈就能读出这台设备真实的原生倍率档位。
-      await this.probeFocalSteps(sess);
-      try {
-        this.focalLength = sess.getFocalLength();
-      } catch (e) {
-        this.focalLength = 0;
-      }
-      hilog.info(DOMAIN, TAG,
-        'lens %{public}s: zoom=%{public}d..%{public}d focal=%{public}d steps=%{public}d',
-        dev.cameraId, Math.round(this.zoomMin * 100), Math.round(this.zoomMax * 100),
-        Math.round(this.focalLength * 100), this.focalSteps.length);
-
-      // 系统在逻辑相机内自动切换物理镜头时通知上层，用于刷新倍率显示
-      try {
-        sess.on('autoDeviceSwitchStatusChange', (err: BusinessError,
-          status: camera.AutoDeviceSwitchStatus) => {
-          if (err || !status || !status.isDeviceSwitched) {
-            return;
+      // Read advertised zoom points without moving the lens on startup.
+      this.focalSteps = [];
+      if (canIUse('SystemCapability.Multimedia.Camera.Core') && typeof sess.getZoomPointInfos === 'function') {
+        try {
+          const points: camera.ZoomPointInfo[] = sess.getZoomPointInfos();
+          for (const point of points) {
+            this.focalSteps.push({ label: point.zoomRatio.toFixed(1) + '×', ratio: point.zoomRatio });
           }
-          try {
-            this.focalLength = sess.getFocalLength();
-          } catch (e) {
-            // 焦距读取失败不影响预览
-          }
-          this.onLensSwitch(this.focalLength);
-        });
-      } catch (e) {
-        hilog.warn(DOMAIN, TAG, 'autoDeviceSwitchStatusChange unsupported');
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, 'zoom points unavailable');
+        }
       }
-
-      // 连续自动对焦：胶片翻拍需要稳定合焦
       try {
         sess.setFocusMode(camera.FocusMode.FOCUS_MODE_CONTINUOUS_AUTO);
       } catch (e) {
@@ -305,6 +256,7 @@ export class CameraController {
       // 拍照监听：只注册一次，回调通过 onPhoto 派发
       this.photoOut.on('photoAvailable', (err: BusinessError, photo: camera.Photo) => {
         if (err || !photo) {
+          if (token === this.sessionToken) this.onCaptureError();
           hilog.error(DOMAIN, TAG, 'photoAvailable error');
           return;
         }
@@ -338,22 +290,33 @@ export class CameraController {
       if (token !== this.sessionToken) {
         return;
       }
+      // Drain ImageReceiver even when displaying the original XComponent only.
+      if (!this.filterEnabled && !this.sampleRequested) return;
       const w: number = img.size.width;
       const h: number = img.size.height;
       const fmt: number = img.format;
       const comp: image.Component = await img.getComponent(image.ComponentType.JPEG);
       tComp = Date.now();
+      if (token !== this.sessionToken) return;
       if (!comp || !comp.byteBuffer) {
         hilog.warn(DOMAIN, TAG, 'frame %{public}d: empty component', seq);
         return;
       }
       // 预览流通常是 YUV_420_SP（NV21）；个别设备可能给 JPEG，按实际格式分流，
       // 避免把压缩数据当裸 NV21 解析导致花屏或崩溃。
-      const isJpeg: boolean = fmt === image.ImageFormat.JPEG;
+      // Some receivers wrap preview data as JPEG. Inspect its signature before decoding.
+      const bytes: Uint8Array = new Uint8Array(comp.byteBuffer, 0, 3);
+      const isJpeg: boolean = fmt === image.ImageFormat.JPEG &&
+        bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
       const pm: image.PixelMap = isJpeg
         ? await this.jpegToPixelMap(comp.byteBuffer)
-        : await this.toPixelMap(comp.byteBuffer, w, h, comp.rowStride);
+        : await this.toPixelMap(comp.byteBuffer, w, h, Math.max(w, comp.rowStride));
       tMap = Date.now();
+      if (token !== this.sessionToken || (!this.filterEnabled && !this.sampleRequested)) {
+        pm.release().catch(() => {});
+        return;
+      }
+      this.sampleRequested = false;
       this.onFrame(pm);
       const tFrame: number = Date.now();
       if (seq <= 3 || seq % 60 === 0) {
@@ -382,62 +345,7 @@ export class CameraController {
             seq, re.code, re.message);
         }
       }
-      this.frameBusy = false;
-    }
-  }
-
-  /**
-   * 沿变焦范围采样物理焦距，找出焦距发生阶跃的位置 —— 那些就是物理镜头切换点。
-   *
-   * 逻辑相机把多颗物理镜头包装成一个连续变焦范围，但 getFocalLength() 只会
-   * 返回当前物理镜头的真实焦距。因此在切换点两侧会看到焦距跳变，
-   * 跳变处的变焦倍率就是该机型真实的原生倍率（如 3.7x / 4x），
-   * 远优于按镜头类型硬编码 2x/3x。
-   *
-   * 探测会短暂改变变焦，结束后恢复原值；采样点有限，对预览几乎无感。
-   */
-  private async probeFocalSteps(sess: camera.PhotoSession): Promise<void> {
-    this.focalSteps = [];
-    this.baseFocal = 0;
-    const lo: number = this.zoomMin;
-    const hi: number = this.zoomMax;
-    if (!(hi > lo)) {
-      return;
-    }
-    const origin: number = this.zoomValue;
-    const SAMPLES: number = 12;
-    const seen: Array<number> = [];
-    try {
-      for (let i = 0; i <= SAMPLES; i++) {
-        // 对数均匀采样：低倍率区间变化更密集，更容易命中切换点
-        const t: number = i / SAMPLES;
-        const r: number = lo * Math.pow(hi / lo, t);
-        sess.setZoomRatio(r);
-        // 等一帧让镜头真正切过去，否则读到的仍是上一颗镜头的焦距
-        await new Promise<void>((resolve: () => void) => {
-          setTimeout(resolve, 20);
-        });
-        const f: number = sess.getFocalLength();
-        if (!(f > 0)) {
-          continue;
-        }
-        if (this.baseFocal === 0 && i === 0) {
-          this.baseFocal = f;
-        }
-        if (seen.length === 0 || Math.abs(seen[seen.length - 1] - f) > 0.05) {
-          seen.push(f);
-          this.focalSteps.push({ label: r.toFixed(1) + 'x', ratio: r });
-        }
-      }
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'focal probe failed');
-    } finally {
-      try {
-        sess.setZoomRatio(origin);
-        this.zoomValue = origin;
-      } catch (e) {
-        // 恢复失败不影响后续使用
-      }
+      if (token === this.sessionToken) this.frameBusy = false;
     }
   }
 
@@ -472,21 +380,7 @@ export class CameraController {
     return [this.prevW, this.prevH];
   }
 
-  /**
-   * 预览流 NV21 buffer → PixelMap（RGBA_8888）。
-   *
-   * 转换交给 Native（同步调用），不再走系统 image.createPixelMap 的格式转换：
-   * 后者在主线程同步执行，实测 960×720 需 59–83ms，是负片预览帧率的唯一瓶颈。
-   *
-   * 两项关键优化：
-   *   1. 输出 RGBA 缓冲跨帧复用（this.rgbaBuf）。每帧新建 2.76MB ArrayBuffer
-   *      会触发整片缺页中断，复用后这部分开销归零。
-   *   2. 复用 PixelMap 对象（this.pmPool）。createPixelMap 每次都要重新分配
-   *      内部纹理内存并拷贝，改为 writeBufferToPixelsSync 原地覆写。
-   *
-   * 之所以能安全复用：PixelMap 一旦交给 UI 就由渲染线程持有，ArkTS 侧
-   * 只在下一帧回调里（此时上一帧已上屏）才覆写它。
-   */
+  // A frame is eligible for reuse only after the view has retired it.
   private async toPixelMap(src: ArrayBuffer, w: number, h: number, stride: number): Promise<image.PixelMap> {
     const t0: number = Date.now();
     const need: number = w * h * 4;
@@ -563,40 +457,37 @@ export class CameraController {
       };
       return await source.createPixelMap(opts);
     } finally {
-      source.release();
+      await source.release();
     }
   }
 
-  /** 拍照回调：取出全分辨率原图交给上层处理 */
-  private handlePhoto(photo: camera.Photo, token: number): void {
+  private async handlePhoto(photo: camera.Photo, token: number): Promise<void> {
     const main: image.Image = photo.main;
-    main.getComponent(image.ComponentType.JPEG).then((comp: image.Component) => {
-      if (token !== this.sessionToken || !comp || !comp.byteBuffer) {
-        main.release();
-        photo.release();
-        return;
-      }
-      // 拍照流是压缩 JPEG，必须走 ImageSource 解码；
-      // 只有预览流（format 25 = YUV_420_SP）才是 NV21 裸数据。
-      return this.jpegToPixelMap(comp.byteBuffer).then((pm: image.PixelMap) => {
+    try {
+      const comp: image.Component = await main.getComponent(image.ComponentType.JPEG);
+      if (token !== this.sessionToken) return;
+      const pm: image.PixelMap = await this.jpegToPixelMap(comp.byteBuffer);
+      if (token === this.sessionToken) {
         this.onPhoto(pm);
-        main.release();
-        photo.release();
-      });
-    }).catch((e: Error) => {
-      hilog.error(DOMAIN, TAG, 'handlePhoto failed: %{public}s', e.message);
-      main.release();
-      photo.release();
-    });
+      } else {
+        pm.release().catch(() => {});
+      }
+    } catch (e) {
+      if (token === this.sessionToken) this.onCaptureError();
+    } finally {
+      main.release().catch(() => {});
+      photo.release().catch(() => {});
+    }
   }
 
-  capture(): void {
-    if (this.photoOut === null) {
-      return;
+  async capture(): Promise<void> {
+    const token: number = this.sessionToken;
+    try {
+      if (this.photoOut === null) throw new Error('camera closed');
+      await this.photoOut.capture();
+    } catch (e) {
+      if (token === this.sessionToken) this.onCaptureError();
     }
-    this.photoOut.capture().catch((e: BusinessError) => {
-      hilog.error(DOMAIN, TAG, 'capture failed: %{public}d', e.code);
-    });
   }
 
   setZoom(ratio: number): void {
@@ -619,6 +510,8 @@ export class CameraController {
   release(): void {
     this.sessionToken++;
     this.frameBusy = false;
+    this.sampleRequested = false;
+    this.filterEnabled = false;
     if (this.imgRcv !== null) {
       try {
         this.imgRcv.off('imageArrival');
@@ -628,8 +521,8 @@ export class CameraController {
     }
     try {
       if (this.sess !== null) {
-        this.sess.stop();
-        this.sess.release();
+        this.sess.stop().catch(() => {});
+        this.sess.release().catch(() => {});
         this.sess = null;
       }
     } catch (e) {
@@ -637,19 +530,19 @@ export class CameraController {
     }
     try {
       if (this.photoOut !== null) {
-        this.photoOut.release();
+        this.photoOut.release().catch(() => {});
         this.photoOut = null;
       }
       if (this.prevOutCap !== null) {
-        this.prevOutCap.release();
+        this.prevOutCap.release().catch(() => {});
         this.prevOutCap = null;
       }
       if (this.prevOutDisp !== null) {
-        this.prevOutDisp.release();
+        this.prevOutDisp.release().catch(() => {});
         this.prevOutDisp = null;
       }
       if (this.camIn !== null) {
-        this.camIn.close();
+        this.camIn.close().catch(() => {});
         this.camIn = null;
       }
     } catch (e) {
@@ -672,7 +565,7 @@ export class CameraController {
   /** 初始化相机管理器（需在权限授予后调用） */
   initManager(): boolean {
     try {
-      this.camMgr = camera.getCameraManager(this.ctxRef);
+      this.camMgr = camera.getCameraManager(this.ctx);
       return true;
     } catch (e) {
       hilog.error(DOMAIN, TAG, 'getCameraManager failed');

@@ -52,8 +52,8 @@ struct AffineWork {
     napi_deferred deferred = nullptr;
     /** 预先在主线程创建好的输出 ArrayBuffer 引用 */
     napi_ref outRef = nullptr;
-    std::vector<uint8_t> src;
-    std::vector<uint8_t> dst;
+    // Private until the promise resolves. outRef pins the backing store.
+    uint8_t* pixels = nullptr;
     size_t count = 0;
     float ar = 1, br = 0, ag = 1, bg = 0, ab = 1, bb = 0;
     bool ok = false;
@@ -62,11 +62,11 @@ struct AffineWork {
 void AffineExecute(napi_env, void* data)
 {
     auto* w = static_cast<AffineWork*>(data);
-    if (w->src.empty() || w->dst.size() != w->src.size()) {
+    if (w->pixels == nullptr) {
         return;
     }
     FilmNegativeProcessor::ApplyAffine(
-        w->src.data(), w->dst.data(), w->count,
+        w->pixels, w->pixels, w->count,
         w->ar, w->br, w->ag, w->bg, w->ab, w->bb);
     w->ok = true;
 }
@@ -80,8 +80,7 @@ void AffineComplete(napi_env env, napi_status status, void* data)
         size_t outLen = 0;
         if (napi_get_reference_value(env, w->outRef, &outBuf) == napi_ok && outBuf != nullptr &&
             napi_get_arraybuffer_info(env, outBuf, &outData, &outLen) == napi_ok &&
-            outData != nullptr && outLen >= w->dst.size()) {
-            std::memcpy(outData, w->dst.data(), w->dst.size());
+            outData == w->pixels && outLen == w->count * 4) {
             napi_resolve_deferred(env, w->deferred, outBuf);
         } else {
             RejectDeferred(env, w->deferred, "output buffer unavailable");
@@ -139,9 +138,6 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
     w->ag = static_cast<float>(ag); w->bg = static_cast<float>(bg);
     w->ab = static_cast<float>(ab); w->bb = static_cast<float>(bb);
     // 拷贝输入：async work 执行时原始 ArrayBuffer 可能已被回收
-    w->src.assign(static_cast<uint8_t*>(data), static_cast<uint8_t*>(data) + expected);
-    w->dst.resize(expected);
-
     napi_value promise = nullptr;
     if (napi_create_promise(env, &w->deferred, &promise) != napi_ok) {
         delete w;
@@ -164,6 +160,8 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
         return nullptr;
     }
 
+    w->pixels = static_cast<uint8_t*>(outData);
+    std::memcpy(w->pixels, data, expected);
     napi_value resourceName = nullptr;
     napi_create_string_utf8(env, "filmviewer.applyAffine", NAPI_AUTO_LENGTH, &resourceName);
     if (napi_create_async_work(env, nullptr, resourceName,
@@ -210,13 +208,14 @@ napi_value Nv21ToRgba(napi_env env, napi_callback_info info)
         return nullptr;
     }
 
-    if (width <= 0 || height <= 0 || rowStride < width) {
+    if (width <= 0 || height <= 0 || (width & 1) || (height & 1) || rowStride < width ||
+        (chromaStride != 0 && chromaStride < width)) {
         napi_throw_range_error(env, nullptr, "nv21ToRgba: invalid size");
         return nullptr;
     }
     const int cStride = chromaStride > 0 ? chromaStride : rowStride;
     const size_t needed = static_cast<size_t>(rowStride) * height +
-                          static_cast<size_t>(cStride) * ((height + 1) / 2);
+                          static_cast<size_t>(cStride) * (height / 2);
     if (byteLength < needed) {
         napi_throw_range_error(env, nullptr, "nv21ToRgba: buffer too small");
         return nullptr;
@@ -270,15 +269,16 @@ napi_value Nv21ToRgbaInto(napi_env env, napi_callback_info info)
         return nullptr;
     }
 
-    if (width <= 0 || height <= 0 || rowStride < width) {
+    if (width <= 0 || height <= 0 || (width & 1) || (height & 1) || rowStride < width ||
+        (chromaStride != 0 && chromaStride < width)) {
         napi_throw_range_error(env, nullptr, "nv21ToRgbaInto: invalid size");
         return nullptr;
     }
     const int cStride = chromaStride > 0 ? chromaStride : rowStride;
     const size_t needed = static_cast<size_t>(rowStride) * height +
-                          static_cast<size_t>(cStride) * ((height + 1) / 2);
+                          static_cast<size_t>(cStride) * (height / 2);
     const size_t outBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    if (srcLen < needed) {
+    if (src == dst || srcLen < needed) {
         napi_throw_range_error(env, nullptr, "nv21ToRgbaInto: source buffer too small");
         return nullptr;
     }

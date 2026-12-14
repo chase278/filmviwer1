@@ -18,3 +18,16 @@ Thumbs.db
 # Local config
 local.properties
 build-profile.json5.local
+
+# Signing artifacts and local IDE files
+*.p12
+*.p7b
+*.jks
+*.cer
+*.keystore
+*.pem
+*.key
+*.hap
+
+.sign/
+sign-config.json5

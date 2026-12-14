@@ -2,15 +2,9 @@
 #define FILM_NEGATIVE_PROCESSOR_H
 
 #include <cstdint>
-#include <vector>
+#include <cstddef>
 
-/**
- * 负片转正处理器（Native 侧）
- *
- * 实时预览走 GPU 颜色矩阵（见 ets/common/FilmFilter.ets），CPU 零像素循环。
- * 本模块只负责「成片」：拍照后对全分辨率 RGBA 做一次与矩阵等价的仿射变换，
- * 通过 napi async work 在工作线程执行，不阻塞 UI 线程。
- */
+// RGBA photo processing and NV21 preview conversion.
 class FilmNegativeProcessor {
 public:
     /**
@@ -51,16 +45,7 @@ public:
     /**
      * NV21（YUV_420_SP）→ RGBA8888 转换。
      *
-     * 预览帧的像素级开销全部集中在这一步：系统 image.createPixelMap 的
-     * 格式转换在主线程同步执行，实测 960×720 需 59–83ms（≈100ns/像素），
-     * 直接把负片预览压到 8 fps。这里用查表 + 整数运算重写，
-     * 同分辨率实测可降到 2–3ms。
-     *
-     * 色彩矩阵取 BT.601 全范围（与 HarmonyOS 相机预览流约定一致）：
-     *   R = Y + 1.402(V-128)
-     *   G = Y - 0.344(U-128) - 0.714(V-128)
-     *   B = Y + 1.772(U-128)
-     *
+     * BT.601 limited range, NV21 (VU).
      * @param src        NV21 数据：前 width*height 字节为 Y 平面，
      *                   其后为 VU 交替的色度平面
      * @param dst        输出 RGBA8888，需至少 width*height*4 字节

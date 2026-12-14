@@ -1,0 +1,59 @@
+#include "film_negative_processor.h"
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <vector>
+#include <cstdio>
+#include <chrono>
+#include <random>
+
+using Film = FilmNegativeProcessor;
+using Bytes = std::vector<uint8_t>;
+
+int main(int argc, char**) {
+    if (argc > 1) {
+        Bytes in(960*720*3/2), out(960*720*4);
+        std::mt19937 rng(37);
+        for (auto& x: in) x = rng();
+        std::vector<double> ms;
+        for (int i=0; i<220; ++i) {
+            auto start=std::chrono::steady_clock::now();
+            Film::Nv21ToRgba(in.data(),out.data(),960,720,960,960);
+            auto elapsed=std::chrono::steady_clock::now()-start;
+            if (i>=20) ms.push_back(std::chrono::duration<double,std::milli>(elapsed).count());
+        }
+        std::sort(ms.begin(),ms.end());
+        printf("960x720 n=200 p50 %.3f ms p95 %.3f ms\n",ms[100],ms[189]);
+        return 0;
+    }
+    for (int w: {2, 14, 16, 18, 34, 960}) {
+        const int h=64, ys=w+6, cs=w+4;
+        Bytes in(ys*h+cs*h/2), out(w*h*4);
+        std::mt19937 rng(w);
+        for(auto& x: in) x = rng();
+        Film::Nv21ToRgba(in.data(), out.data(),w,h,ys,cs);
+        for(int j=0;j<h;++j) for(int i=0;i<w;++i){
+            int y=74*(in[j*ys+i]-16), c=ys*h+(j/2)*cs+(i&~1);
+            int v=in[c]-128, u=in[c+1]-128;
+            auto clip=[](int x){return std::clamp((x+32)/64,0,255);};
+            int o=(j*w+i)*4;
+            assert(out[o]==clip(y+102*v) && out[o+1]==clip(y-25*u-52*v));
+            assert(out[o+2]==clip(y+129*u) && out[o+3]==255);
+        }
+    }
+    uint8_t red[]={81,81,81,81,240,90}, rgba[16]={};
+    Film::Nv21ToRgba(red,rgba,2,2,2,0);
+    assert(rgba[0]>249 && rgba[1]<3 && rgba[2]<3);
+    Bytes raw={0,20,30,77,255,240,200,64,0,20,30,88};
+    uint32_t hist[768]={};
+    assert(Film::BuildHistogram(raw.data(),3,hist,2)==2);
+    assert(hist[0]==2 && hist[276]==2 && hist[542]==2);
+    float r,g,b;
+    Film::SampleInverted(raw.data(),3,1,-1,-1,0,0,&r,&g,&b);
+    assert(r==255 && g==235 && b==225);
+    Bytes result(raw.size());
+    Film::ApplyAffine(raw.data(),result.data(),3,-1,255,2,0,1,-100);
+    Film::ApplyAffine(raw.data(),raw.data(),3,-1,255,2,0,1,-100);
+    assert(raw==result && raw[0]==255 && raw[3]==77 && raw[5]==255 && raw[6]==100);
+    puts("NV21, affine, histogram, sampling OK");
+}
