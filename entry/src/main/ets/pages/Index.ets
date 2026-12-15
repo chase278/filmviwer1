@@ -795,7 +795,7 @@ struct Index {
             Text('双指捏合可连续变焦。调色中可切换黑白负片。轻点中央快门拍照并保存。点取景器右上角可直接切换画幅。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
           }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(22)
           .backgroundColor(Palette.CHIP_BG)
-          Text('FilmViewer   /   2.0.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })
+          Text('FilmViewer   /   2.1.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 30 })
       }.layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
     }.width('100%').height('100%').padding({ left: 20, right: 20, top: this.safeTop, bottom: this.safeBottom })
