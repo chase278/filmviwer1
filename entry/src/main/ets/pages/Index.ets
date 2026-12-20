@@ -79,6 +79,9 @@ struct Index {
   @State stageH: number = 480;
   @State filterMatrix: number[] = identityMatrix();
   @State tuning: boolean = false;
+  @State warmthSelected: boolean = false;
+  private dialStart: number = 0;
+  private readonly ticks: number[] = Array.from({ length: 51 }, (_v: number, i: number) => i - 25);
   /** 二级设置界面是否打开 */
   @State showSettings: boolean = false;
   /** 主题档位：0 跟随系统 / 1 浅色 / 2 深色（与 AppStorage 双向同步） */
@@ -665,18 +668,80 @@ struct Index {
     })
   }
 
+  private dialValue(): number {
+    return Math.round(100 * (this.warmthSelected ? this.colorAdj : this.negIntensity));
+  }
+
+  private dialLabel(): string {
+    const value = this.dialValue();
+    return (this.warmthSelected && value > 0 ? '+' : '') + value.toString() + (this.warmthSelected ? '' : '%');
+  }
+
+  private moveDial(offset: number): void {
+    const next = Math.max(this.warmthSelected ? -100 : 0, Math.min(100,
+      Math.round(this.dialStart - offset * 5 / 12)));
+    if (next === this.dialValue()) return;
+    this.adjust(this.warmthSelected ? this.negIntensity : next / 100,
+      this.warmthSelected ? next / 100 : this.colorAdj);
+  }
+
   @Builder
-  adjustment(isWarm: boolean) {
-    Row({ space: 6 }) {
-      Text(isWarm ? '色温' : '强度').fontSize(13).fontColor(Palette.TEXT2)
-      Slider({ value: isWarm ? this.colorAdj : this.negIntensity, min: isWarm ? -1 : 0, max: 1, step: 0.05 })
-        .layoutWeight(1).trackColor(Palette.TRACK).selectedColor(Palette.ACCENT).blockColor(Palette.TEXT1)
-        .accessibilityText(isWarm ? '色温' : '转正强度')
-        .onChange((v: number) => this.adjust(isWarm ? this.negIntensity : v, isWarm ? v : this.colorAdj))
-      Text(isWarm ? (this.colorAdj > 0 ? '+' : '') + Math.round(this.colorAdj * 100) :
-        Math.round(this.negIntensity * 100) + '%')
-        .width(44).fontSize(13).textAlign(TextAlign.End).fontColor(Palette.ACCENT)
-    }.width('100%').height(42)
+  dialTool(warm: boolean) {
+    Button({ type: ButtonType.Circle }) {
+      if (this.warmthSelected === warm) {
+        Text(this.dialLabel()).fontSize(13).fontWeight(FontWeight.Bold).fontColor(Palette.ACCENT)
+      } else {
+        Image(warm ? $r('app.media.fv_warmth') : $r('app.media.fv_strength'))
+          .width(24).height(24).fillColor(Palette.TEXT1)
+      }
+    }.width(46).height(46).padding(0)
+    .backgroundColor(this.warmthSelected === warm ? Palette.ACCENT_SOFT : Palette.CHIP_BG)
+    .border({ width: 1.5, color: this.warmthSelected === warm ? Palette.ACCENT : Palette.CHIP_BORDER })
+    .enabled(!warm || !this.mono).opacity(warm && this.mono ? 0.28 : 1)
+    .scale({ x: this.warmthSelected === warm ? 1.08 : 1, y: this.warmthSelected === warm ? 1.08 : 1 })
+    .animation({ curve: curves.springMotion(0.24, 0.85) })
+    .accessibilityText(warm ? '色温' : '转正强度')
+    .onClick(() => { this.warmthSelected = warm; })
+  }
+
+  @Builder
+  adjustment() {
+    Column() {
+      Text(this.warmthSelected ? '色温' : '转正强度')
+        .fontSize(12).fontWeight(FontWeight.Medium).fontColor(Palette.TEXT2).height(22)
+      Row({ space: 18 }) {
+        this.dialTool(false)
+        this.dialTool(true)
+        Button(this.mono ? '黑白' : '彩色').width(46).height(46).padding(0).fontSize(13)
+          .fontColor(this.mono ? Palette.ON : Palette.TEXT1)
+          .backgroundColor(this.mono ? Palette.TEXT1 : Palette.CHIP_BG)
+          .accessibilityText(this.mono ? '切换到彩色负片' : '切换到黑白负片')
+          .onClick(() => {
+            this.mono = !this.mono;
+            if (this.mono) this.warmthSelected = false;
+            this.adjust(this.negIntensity, this.colorAdj);
+          })
+      }.height(58)
+      Stack() {
+        ForEach(this.ticks, (tick: number) => {
+          Row().width(1.5).height(tick % 5 === 0 ? 17 : 9).borderRadius(1)
+            .backgroundColor(tick === 0 ? Palette.ACCENT : Palette.TEXT2)
+            .opacity((!this.warmthSelected && tick < 0) || Math.abs(tick) > 20 ? 0 :
+              (tick % 5 === 0 ? 0.9 : 0.4))
+            .translate({ x: tick * 12 - this.dialValue() * 12 / 5 })
+        }, (tick: number) => tick.toString())
+        Row().width(3).height(28).borderRadius(2).backgroundColor(Palette.ACCENT)
+      }.width('100%').height(44).clip(true)
+      .accessibilityText((this.warmthSelected ? '色温' : '转正强度') + this.dialLabel())
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({ direction: PanDirection.Horizontal, distance: 2 })
+          .onActionStart(() => { this.dialStart = this.dialValue(); })
+          .onActionUpdate((e: GestureEvent) => this.moveDial(e.offsetX)),
+        TapGesture({ count: 2 }).onAction(() => {
+          this.adjust(this.warmthSelected ? this.negIntensity : 1, this.warmthSelected ? 0 : this.colorAdj);
+        })
+      ))
+    }.width('100%')
   }
 
   @Builder
@@ -706,21 +771,7 @@ struct Index {
           .onClick(() => this.setTuning(!this.tuning))
       }.width('100%')
       if (this.tuning) {
-        Column() {
-          Row({ space: 6 }) {
-            Button(this.mono ? '黑白负片' : '彩色负片').height(40).fontSize(13)
-              .fontColor(Palette.ACCENT).backgroundColor(Palette.ACCENT_SOFT)
-              .onClick(() => {
-                this.mono = !this.mono;
-                this.adjust(this.negIntensity, this.colorAdj);
-              })
-            Text(this.mono ? '点击切换为彩色' : '点击切换为黑白').fontSize(12).fontColor(Palette.TEXT2)
-          }.width('100%')
-          this.adjustment(false)
-          if (!this.mono) {
-            this.adjustment(true)
-          }
-        }.width('100%').padding({ left: 8, right: 8 })
+        this.adjustment()
       }
       Divider().color(Palette.CHIP_BORDER).margin({ top: 8, bottom: 10 })
       Row({ space: 8 }) {
