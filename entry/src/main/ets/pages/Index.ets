@@ -963,7 +963,7 @@ struct Index {
           Text('在顶部进入「测光」，先选画幅。点选焦距、ISO、光圈或补偿，左右滑动刻度尺或轻点刻度选档。焦距按镜头上的实际毫米数设置，松手后改变取景。点「光圈优先」可改用快门优先。轻点「测光」在内存中取样并锁定读数，不保存照片。支持实时数据时可切到实时测光。读数来自手机自动曝光，画幅遮罩仅辅助构图。长曝光请查阅胶卷说明。')
             .fontSize(15).fontColor(Palette.TEXT1).lineHeight(24).width('100%')
             .padding(20).borderRadius(22).backgroundColor(Palette.CHIP_BG)
-          Text('FilmViewer   /   2.1.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })
+          Text('FilmViewer   /   2.2.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })
         }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 30 })
       }.layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
     }.width('100%').height('100%').padding({ left: 20, right: 20, top: this.safeTop, bottom: this.safeBottom })
