@@ -1,6 +1,7 @@
 import { curves } from '@kit.ArkUI';
 import { GlassKey } from './GlassControls';
 import { Palette } from '../common/DesignTokens';
+import { RulerHaptics } from '../common/RulerHaptics';
 import { CORRECTIONS, FOCALS, GATES, SPEEDS, STOPS, TIMES, nearest, recommend, rulerPosition, signedStop, timeLabel } from '../common/Meter';
 import { GlassDock } from './GlassPanel';
 
@@ -32,12 +33,14 @@ export struct MeterPanel {
   @State private rulerWidth: number = 300;
   @State private dragging: boolean = false;
   private origin: number = 0;
+  private readonly haptics: RulerHaptics = new RulerHaptics();
   measure: () => void = () => {};
   toggle: () => void = () => {};
   reframe: () => void = () => {};
 
   aboutToAppear(): void {
     this.focusField(1);
+    this.haptics.prepare();
   }
 
   private exact(): number {
@@ -125,12 +128,14 @@ export struct MeterPanel {
 
   private move(dx: number): void {
     if (!this.dragging) return;
-    this.dialPosition = rulerPosition(this.origin, dx, this.pitch(), this.choices().length);
+    const scale = this.choices();
+    this.dialPosition = rulerPosition(this.origin, dx, this.pitch(), scale.length);
     const index = Math.round(this.dialPosition);
     if (index === this.mark) return;
+    this.haptics.cross(scale, this.mark, index);
     this.mark = index;
     // Only move the camera once, when the user releases the focal length ruler.
-    if (this.field !== 1) this.select(this.choices()[index]);
+    if (this.field !== 1) this.select(scale[index]);
   }
 
   private snap(index: number): void {

@@ -1,6 +1,6 @@
 # FilmViewer
 
-原生 HarmonyOS 胶片取景器。用 ArkUI 显示实时预览，C++ 处理 NV21 转换和成片，应用仅申请相机权限。
+原生 HarmonyOS 胶片取景器。用 ArkUI 显示实时预览，C++ 处理 NV21 转换和成片。相机权限用于取景和拍照，振动权限用于测光刻度尺的触感反馈。
 
 [查看更新记录](CHANGELOG.md) · [构建与测试](#开发)
 
@@ -22,6 +22,8 @@
 4. 在锁定状态下，可改胶卷 ISO、光圈、快门和补偿，直接比较不同参数组合。建议值取就近的常用档位，提示文字中的偏差表示该档位相对计算值的曝光差。超过 1 秒时显示计算时长，请自行查阅胶卷的倒易律失效补偿表。
 5. 点击「翻拍」或系统返回键退出测光。原始采样结果、选用的调色风格和倍率均保留。
 
+拖动刻度尺跨档时会轻震，经过整档稍强。EV 补偿在整数档（含 0）加强，ISO 和光圈按曝光整档加强，现有快门档均为整档。焦距在 24、35、40、50、80、85、105、135、200 mm 加强。切换参数、轻点刻度和松手吸附时不额外振动。快速滑动在同一帧跨过多档时只反馈一次，优先保留整档。应用使用[鸿蒙预置振动效果](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-vibrator/)，机型不支持预置触感时仍可正常调节。
+
 手机以自动曝光估算反射光，结果受画面明暗分布、镜头透光率、手机算法和可变光圈影响，尚未与独立测光表标定。实时 ISO 与快门来自相机回调，若实时光圈接口返回 0，则使用当前构图最近一次测光取得的光圈。测光模式不会因缺少数据而假设某个固定的现场亮度。画幅和焦距仅确定视角，不会改变同一光照、光圈和 ISO 下的曝光计算。边框外的亮暗区域也可能影响相机自动曝光。
 
 按 36×24、56×41.5、56×56、69×56、84×56 mm 近似计算视角。优先采用设备报告的 1× 等效焦距，缺失时按 24 mm 估算并标注。目标视角超出最广镜头时会提示。与实际胶片机取景范围可能有差异。
@@ -34,7 +36,7 @@
 
 ## 相册授权与保存
 
-通过 CameraKit 的 [photoAssetAvailable 回调](https://developer.huawei.com/consumer/cn/doc/doccenter-feature-dev/bpta-camera-shot2see/) 取得本次拍摄的临时资源，使用 [saveCameraPhoto](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-apis-photoaccesshelper-mediaassetchangerequest/) 写入相册。转正模式请求高质量图像，按拍摄时的参数处理后通过 addResource 提交。若转正失败，尝试保留原片并在界面提示。清单只声明相机权限，编译器会针对通用媒体读写接口发出静态权限警告，需要在目标设备验证相机临时资源的读写。
+通过 CameraKit 的 [photoAssetAvailable 回调](https://developer.huawei.com/consumer/cn/doc/doccenter-feature-dev/bpta-camera-shot2see/) 取得本次拍摄的临时资源，使用 [saveCameraPhoto](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-apis-photoaccesshelper-mediaassetchangerequest/) 写入相册。转正模式请求高质量图像，按拍摄时的参数处理后通过 addResource 提交。若转正失败，尝试保留原片并在界面提示。清单未申请通用相册读写权限，编译器会针对通用媒体读写接口发出静态权限警告，需要在目标设备验证相机临时资源的读写。
 
 ## 变焦与画幅
 
