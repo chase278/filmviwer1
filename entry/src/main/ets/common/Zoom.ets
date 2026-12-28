@@ -32,3 +32,14 @@ export function makePresets(lo: number, hi: number, points: ZoomPreset[]): ZoomP
   }
   return list.sort((a: ZoomPreset, b: ZoomPreset) => a.ratio - b.ratio);
 }
+
+// A pinch halfway between two optical stops should also lie halfway on the rail.
+export function railIndex(presets: ZoomPreset[], ratio: number): number {
+  if (!presets.length || !Number.isFinite(ratio) || ratio <= presets[0].ratio) return 0;
+  for (let i = 1; i < presets.length; i++) {
+    const lo = presets[i - 1].ratio;
+    const hi = presets[i].ratio;
+    if (ratio <= hi) return i - 1 + Math.log(ratio / lo) / Math.log(hi / lo);
+  }
+  return presets.length - 1;
+}

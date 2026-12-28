@@ -1,3 +1,4 @@
+import { MeterReader } from './MeterReader';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { ZoomPreset, zoomLabel } from './Zoom';
 import { camera } from '@kit.CameraKit';
@@ -77,6 +78,7 @@ export class CameraController {
   private prevOutDisp: camera.PreviewOutput | null = null;
   private prevOutCap: camera.PreviewOutput | null = null;
   private photoOut: camera.PhotoOutput | null = null;
+  private reader: MeterReader | null = null;
   private sess: camera.PhotoSession | null = null;
   private imgRcv: image.ImageReceiver | null = null;
   private surfId: string = '';
@@ -86,6 +88,10 @@ export class CameraController {
   onCaptureError: () => void = () => {};
   /** 会话代数：每次 buildSession 自增，回调据此丢弃过期帧 */
   private sessionToken: number = 0;
+  ambientEnabled: boolean = false;
+  onAmbient: (pm: image.PixelMap) => void = () => {};
+  private tintBuffer: ArrayBuffer = new ArrayBuffer(120 * 90 * 4);
+  private ambientTime: number = 0;
   private frameBusy: boolean = false;
   private frameSeq: number = 0;
   /** 最近一帧的分阶段耗时（毫秒），仅用于诊断日志 */
@@ -145,11 +151,12 @@ export class CameraController {
    * 建立会话：XComponent 一路直接上屏，ImageReceiver 一路供 GPU 滤镜。
    * 任何环节失败都会整体回滚，避免相机句柄泄漏导致后续无法重新打开。
    */
-  async buildSession(dev: camera.CameraDevice): Promise<void> {
+  async buildSession(dev: camera.CameraDevice, reader: MeterReader | null = null): Promise<void> {
     if (this.surfId.length === 0 || this.camMgr === null) {
       throw new Error('camera not ready');
     }
     this.release();
+    this.reader = reader;
     const token: number = ++this.sessionToken;
 
     try {
@@ -200,6 +207,7 @@ export class CameraController {
       }
       this.prevOutCap = mgr.createPreviewOutput(fpp, rcvSurfId);
       this.photoOut = mgr.createPhotoOutput(fp);
+      if (this.reader !== null) this.reader.attach(this.photoOut);
 
       const sess: camera.PhotoSession = mgr.createSession(mode) as camera.PhotoSession;
       this.sess = sess;
@@ -210,6 +218,7 @@ export class CameraController {
       sess.addOutput(this.photoOut);
       await sess.commitConfig();
       if (token !== this.sessionToken) return;
+      if (this.reader !== null) this.reader.start(sess);
       await sess.start();
 
       if (token !== this.sessionToken) {
@@ -246,6 +255,7 @@ export class CameraController {
         hilog.warn(DOMAIN, TAG, 'continuous AF unsupported');
       }
 
+      if (this.reader !== null) return;
       this.photoOut.on('photoAssetAvailable', (err: BusinessError, asset: photoAccessHelper.PhotoAsset) => {
         if (token !== this.sessionToken) return;
         if (err || !asset) {
@@ -284,7 +294,8 @@ export class CameraController {
         return;
       }
       // Drain ImageReceiver even when displaying the original XComponent only.
-      if (!this.filterEnabled && !this.sampleRequested) return;
+      const needsTint = this.ambientEnabled && t0 - this.ambientTime >= 30;
+      if (!this.filterEnabled && !this.sampleRequested && !needsTint) return;
       const w: number = img.size.width;
       const h: number = img.size.height;
       const fmt: number = img.format;
@@ -301,6 +312,17 @@ export class CameraController {
       const bytes: Uint8Array = new Uint8Array(comp.byteBuffer, 0, 3);
       const isJpeg: boolean = fmt === image.ImageFormat.JPEG &&
         bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+      if (needsTint && !isJpeg && this.ambientEnabled) {
+        this.ambientTime = t0;
+        const stride = Math.max(w, comp.rowStride);
+        native.nv21ToRgbaInto(comp.byteBuffer, this.tintBuffer, w, h, stride, stride, true);
+        const tint = image.createPixelMapSync(this.tintBuffer, {
+          size: { width: 120, height: 90 }, srcPixelFormat: image.PixelMapFormat.RGBA_8888,
+          pixelFormat: image.PixelMapFormat.RGBA_8888, editable: false
+        });
+        this.onAmbient(tint);
+      }
+      if (!this.filterEnabled && !this.sampleRequested) return;
       const pm: image.PixelMap = isJpeg
         ? await this.jpegToPixelMap(comp.byteBuffer)
         : await this.toPixelMap(comp.byteBuffer, w, h, Math.max(w, comp.rowStride));
@@ -504,9 +526,12 @@ export class CameraController {
   /** 释放全部资源。顺序：停会话 → 释放输出 → 关输入 → 释放接收器 */
   release(): void {
     this.sessionToken++;
+    if (this.reader !== null) this.reader.close();
+    this.reader = null;
     this.frameBusy = false;
     this.sampleRequested = false;
     this.filterEnabled = false;
+    this.ambientEnabled = false;
     if (this.imgRcv !== null) {
       try {
         this.imgRcv.off('imageArrival');

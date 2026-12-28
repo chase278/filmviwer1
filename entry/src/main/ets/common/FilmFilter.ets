@@ -11,6 +11,10 @@ export class FilterParams {
   mono: boolean = false;
   intensity: number = 1;
   colorAdj: number = 0;
+  tone: number = 0;
+  color: number = 0;
+  tint: number = 0;
+  strength: number = 1;
   levelsR: ChannelLevels = new ChannelLevels();
   levelsG: ChannelLevels = new ChannelLevels();
   levelsB: ChannelLevels = new ChannelLevels();
@@ -35,23 +39,29 @@ export function buildFilterMatrix(p: FilterParams): number[] {
     range(p.levelsG, p.wbG), range(p.levelsB, p.wbB));
   const scale: number = span < 32 ? 1 : Math.min(2.5, 255 / span);
   const k: number = Math.max(0, Math.min(1, p.intensity));
-  const warmth: number = Math.max(-1, Math.min(1, p.colorAdj)) * 0.24;
-  const red: number = k * scale * (1 + warmth);
-  const green: number = k * scale;
-  const blue: number = k * scale * (1 - warmth);
-  if (p.mono) {
-    // Store the three weighted slopes on the diagonal as well, for the native pass.
-    const a: number = (1 - k - green * p.wbR) * 0.2126;
-    const b: number = (1 - k - green * p.wbG) * 0.7152;
-    const c: number = (1 - k - green * p.wbB) * 0.0722;
-    return [a,b,c,0,green, a,b,c,0,green, a,b,c,0,green, 0,0,0,1,0];
+  // 先在正片空间调色，最后与原片混合。保留片基黑点，避免增亮时把黑色抬成灰雾。
+  const mix = Math.max(0, Math.min(1, p.strength));
+  const light = scale * Math.pow(2, mix * Math.max(-1, Math.min(1, p.tone)));
+  const warmth = p.mono ? 0 : Math.max(-1, Math.min(1, p.colorAdj)) * 0.24 * mix;
+  const tint = p.mono ? 0 : Math.max(-1, Math.min(1, p.tint)) * 0.18 * mix;
+  const sat = p.mono ? 0 : 1 + Math.max(-1, Math.min(1, p.color)) * mix;
+  const gains = [light * (1 + warmth), light * (1 - tint), light * (1 - warmth)];
+  const wb = [p.wbR, p.wbG, p.wbB];
+  const luminance = [0.2126, 0.7152, 0.0722];
+  const matrix: number[] = [];
+  for (let row = 0; row < 3; row++) {
+    let bias = 0;
+    for (let col = 0; col < 3; col++) {
+      const weight = (row === col ? sat : 0) + (1 - sat) * luminance[col];
+      const factor = weight * gains[col] * k;
+      const raw = p.mono ? luminance[col] : (row === col ? 1 : 0);
+      matrix.push((1 - k) * raw - factor * wb[col]);
+      bias += factor;
+    }
+    matrix.push(0, bias);
   }
-  return [
-    1 - k - red * p.wbR, 0, 0, 0, red,
-    0, 1 - k - green * p.wbG, 0, 0, green,
-    0, 0, 1 - k - blue * p.wbB, 0, blue,
-    0, 0, 0, 1, 0
-  ];
+  matrix.push(0, 0, 0, 1, 0);
+  return matrix;
 }
 
 export function identityMatrix(): number[] {

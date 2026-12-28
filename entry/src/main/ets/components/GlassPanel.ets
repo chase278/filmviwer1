@@ -1,25 +1,62 @@
+import { uiMaterial } from '@kit.ArkUI';
+import { KEY_GLASS } from '../common/ThemeStore';
 import { Palette } from '../common/DesignTokens';
 
 @Builder
 function emptyContent() {}
 
+// Native specular lighting on supported devices. Keep the same layout on older releases.
+function createGlass(): uiMaterial.ImmersiveMaterial | undefined {
+  try {
+    if (typeof uiMaterial.isImmersiveMaterialSupported === 'function' &&
+      uiMaterial.isImmersiveMaterialSupported()) {
+      return new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.ULTRA_THIN,
+        interactive: true, applyShadow: true, lightEffect: { color: '#66FFFFFF' } });
+    }
+  } catch (e) {}
+  return undefined;
+}
+
 @Component
 export struct GlassDock {
   @BuilderParam content: () => void = emptyContent;
+  @StorageLink(KEY_GLASS) @Watch('refreshGlass') enabledGlass: boolean = false;
+  private material: uiMaterial.ImmersiveMaterial | undefined = undefined;
 
-  build() {
+  aboutToAppear(): void {
+    this.refreshGlass();
+  }
+
+  private refreshGlass(): void {
+    this.material = this.enabledGlass ? createGlass() : undefined;
+  }
+
+  @Builder
+  inner() {
     Column() {
       this.content()
+    }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 12 })
+      .linearGradient({ angle: 155, colors: [[Palette.GLOW, 0], ['#00FFFFFF', 0.44], ['#0AFFFFFF', 1]] })
+      .border({ width: 0.8, color: { top: Palette.RIM, left: Palette.RIM,
+        right: Palette.CHIP_BORDER, bottom: Palette.CHIP_BORDER } }).borderRadius(32)
+  }
+
+  build() {
+    if (!this.enabledGlass) {
+      Column() {
+        this.inner()
+      }.width('100%').borderRadius(32).backgroundColor(Palette.SOLID)
+    } else if (this.material !== undefined) {
+      Column() {
+        this.inner()
+      }.width('100%').borderRadius(32).systemMaterial(this.material)
+    } else {
+      Column() {
+        this.inner()
+      }.width('100%').borderRadius(32)
+        .backgroundEffect({ radius: 20, saturation: 1.32, brightness: 1.02, color: Palette.GLASS })
+        .shadow({ radius: 16, color: '#220F1924', offsetY: 5 })
     }
-    .width('100%')
-    .padding({ left: 12, right: 12, top: 8, bottom: 12 })
-    .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-    .backgroundColor(Palette.GLASS)
-    .linearGradient({ angle: 150, colors: [['#20FFFFFF', 0], ['#00FFFFFF', 0.52], [Palette.GLOW, 1]] })
-    .borderRadius(32)
-    .border({ width: 1, color: { top: Palette.RIM, left: Palette.CHIP_BORDER,
-      right: Palette.CHIP_BORDER, bottom: Palette.CHIP_BORDER } })
-    .shadow({ radius: 18, color: '#19000000', offsetY: 6 })
   }
 }
 

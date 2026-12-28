@@ -102,12 +102,8 @@ export class ImageService {
     const h: number = info.size.height;
     const src: ArrayBuffer = await this.readRgba(pm, info);
 
-    // 矩阵第 5 列是归一化偏移，换算回 0–255 量纲
-    const out: ArrayBuffer = await native.applyAffine(
-      src, w, h,
-      matrix[0], matrix[4] * 255,
-      matrix[6], matrix[9] * 255,
-      matrix[12], matrix[14] * 255, matrix[1] !== 0 || matrix[2] !== 0 || matrix[5] !== 0);
+    // 传入完整的 RGB 混色矩阵，避免把低饱和度与黑白混淆。
+    const out: ArrayBuffer = await native.applyAffine(src, w, h, matrix);
 
     return image.createPixelMap(out, {
       srcPixelFormat: image.PixelMapFormat.RGBA_8888,

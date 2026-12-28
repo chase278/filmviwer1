@@ -37,12 +37,16 @@
       "value": "#2EFFFFFF"
     },
     {
+      "name": "fv_panel",
+      "value": "#21262B"
+    },
+    {
       "name": "fv_glass",
-      "value": "#B321262B"
+      "value": "#7812181C"
     },
     {
       "name": "fv_rim",
-      "value": "#5AFFFFFF"
+      "value": "#75FFFFFF"
     },
     {
       "name": "fv_on",
@@ -50,7 +54,31 @@
     },
     {
       "name": "fv_glow",
-      "value": "#242C7182"
+      "value": "#22FFFFFF"
+    },
+    {
+      "name": "fv_key_base",
+      "value": "#211A202B"
+    },
+    {
+      "name": "fv_key_tint",
+      "value": "#4FCD8E52"
+    },
+    {
+      "name": "fv_key_primary",
+      "value": "#F6FFBD79"
+    },
+    {
+      "name": "fv_key_shine",
+      "value": "#4CFFFFFF"
+    },
+    {
+      "name": "fv_key_edge",
+      "value": "#2BC1D3E0"
+    },
+    {
+      "name": "fv_key_track",
+      "value": "#4D050709"
     }
   ]
 }

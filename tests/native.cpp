@@ -44,6 +44,11 @@ int main(int argc, char**) {
     uint8_t red[]={81,81,81,81,240,90}, rgba[16]={};
     Film::Nv21ToRgba(red,rgba,2,2,2,0);
     assert(rgba[0]>249 && rgba[1]<3 && rgba[2]<3);
+    Bytes tint(Film::ambientWidth*Film::ambientHeight*4);
+    Film::AmbientNv21(red,tint.data(),2,2,2,2);
+    for (size_t i=0; i<tint.size(); i+=4) {
+        assert(tint[i]==rgba[0] && tint[i+1]==rgba[1] && tint[i+2]==rgba[2] && tint[i+3]==255);
+    }
     Bytes raw={0,20,30,77,255,240,200,64,0,20,30,88};
     uint32_t hist[768]={};
     assert(Film::BuildHistogram(raw.data(),3,hist,2)==2);
@@ -58,5 +63,12 @@ int main(int argc, char**) {
     Bytes mono={255,0,0,128,0,255,0,232};
     Film::ApplyAffine(mono.data(),mono.data(),2,0.2126f,0,0.7152f,0,0.0722f,0,true);
     assert(mono==Bytes({54,54,54,128,182,182,182,232}));
+    const float mix[15]={.5,.5,0,0,0, 0,.5,.5,0,0, .25,0,.75,0,.2};
+    Bytes color={20,60,100,128,80,200,40,255};
+    Film::ApplyMatrix(color.data(),color.data(),2,mix);
+    assert(color==Bytes({40,80,131,128,140,120,101,255}));
+    const float gray[15]={.2,.7,.1,0,0, .2,.7,.1,0,0, .2,.7,.1,0,0};
+    Film::ApplyMatrix(color.data(),color.data(),2,gray);
+    assert(color==Bytes({77,77,77,128,122,122,122,255}));
     puts("NV21, affine, histogram, sampling OK");
 }

@@ -7,6 +7,13 @@
 // RGBA photo processing and NV21 preview conversion.
 class FilmNegativeProcessor {
 public:
+    static constexpr size_t gridWidth = 24, gridHeight = 18;
+    static constexpr size_t ambientWidth = gridWidth * 5, ambientHeight = gridHeight * 5;
+    static void AmbientNv21(const uint8_t* src, uint8_t* dst, int width, int height, int stride, int cStride);
+
+    // ArkUI 4×5 matrix with normalized offsets. RGB rows only, alpha is preserved.
+    static void ApplyMatrix(const uint8_t* src, uint8_t* dst, size_t count, const float* m);
+
     /**
      * 对 RGBA8888 缓冲区施加逐通道仿射变换：out = a * in + b。
      * 与 GPU 颜色矩阵严格等价（偏移量 b 为 0–255 量纲）。

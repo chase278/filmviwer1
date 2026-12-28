@@ -10,7 +10,7 @@
     },
     {
       "name": "fv_accent",
-      "value": "#8B430D"
+      "value": "#803A08"
     },
     {
       "name": "fv_accent_soft",
@@ -22,7 +22,7 @@
     },
     {
       "name": "fv_text2",
-      "value": "#505A5D"
+      "value": "#363D41"
     },
     {
       "name": "fv_track",
@@ -30,19 +30,23 @@
     },
     {
       "name": "fv_chip_bg",
-      "value": "#0F11191B"
+      "value": "#14111D25"
     },
     {
       "name": "fv_chip_border",
       "value": "#211C2527"
     },
     {
+      "name": "fv_panel",
+      "value": "#FFFEFC"
+    },
+    {
       "name": "fv_glass",
-      "value": "#BFFFFFFB"
+      "value": "#70FFFEFA"
     },
     {
       "name": "fv_rim",
-      "value": "#F2FFFFFF"
+      "value": "#EDFFFFFF"
     },
     {
       "name": "fv_on",
@@ -50,7 +54,31 @@
     },
     {
       "name": "fv_glow",
-      "value": "#2CF8AB69"
+      "value": "#55FFFFFF"
+    },
+    {
+      "name": "fv_key_base",
+      "value": "#3FFFFFFF"
+    },
+    {
+      "name": "fv_key_tint",
+      "value": "#64FFBC78"
+    },
+    {
+      "name": "fv_key_primary",
+      "value": "#DDF5A85E"
+    },
+    {
+      "name": "fv_key_shine",
+      "value": "#B6FFFFFF"
+    },
+    {
+      "name": "fv_key_edge",
+      "value": "#308692A0"
+    },
+    {
+      "name": "fv_key_track",
+      "value": "#160E1C28"
     }
   ]
 }

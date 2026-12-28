@@ -1,6 +1,7 @@
 #include "film_negative_processor.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(FV_FORCE_SCALAR)
 #include <arm_neon.h>
@@ -20,6 +21,25 @@ inline uint8_t ClampToByte(float v)
 }
 
 } // namespace
+
+void FilmNegativeProcessor::ApplyMatrix(const uint8_t* src, uint8_t* dst, size_t count, const float* m)
+{
+    if (!src || !dst || !m || count == 0) return;
+    const float br = 255 * m[4], bg = 255 * m[9], bb = 255 * m[14];
+    const bool mono = std::equal(m, m + 5, m + 5) && std::equal(m, m + 5, m + 10);
+    if (mono || (m[1] == 0 && m[2] == 0 && m[5] == 0 && m[7] == 0 && m[10] == 0 && m[11] == 0)) {
+        ApplyAffine(src, dst, count, m[0], br, m[6], bg, m[12], bb, mono);
+        return;
+    }
+    // Read the full triplet before writing so an in-place pass never reads a transformed channel.
+    for (size_t i = 0; i < count; ++i, src += 4, dst += 4) {
+        const float r = src[0], g = src[1], b = src[2];
+        dst[0] = ClampToByte(m[0]*r + m[1]*g + m[2]*b + br);
+        dst[1] = ClampToByte(m[5]*r + m[6]*g + m[7]*b + bg);
+        dst[2] = ClampToByte(m[10]*r + m[11]*g + m[12]*b + bb);
+        dst[3] = src[3];
+    }
+}
 
 void FilmNegativeProcessor::ApplyAffine(const uint8_t* src, uint8_t* dst, size_t count,
                                         float ar, float br,
@@ -185,5 +205,51 @@ void FilmNegativeProcessor::Nv21ToRgba(const uint8_t* src, uint8_t* dst,
             dst[2] = std::clamp((y + 129 * u) >> 6, 0, 255);
             dst[3] = 255;
         }
+    }
+}
+
+// Sample four points per tile directly from the NV21 preview. No full-size RGB backdrop or blur pass.
+void FilmNegativeProcessor::AmbientNv21(const uint8_t* src, uint8_t* dst,
+                                        int width, int height, int stride, int cStride)
+{
+    if (!src || !dst || width < 2 || height < 2 || (width & 1) || (height & 1) ||
+        stride < width || cStride < width) return;
+    const auto* vu = src + size_t(stride) * height;
+    auto* center = dst + (2 * gridHeight * ambientWidth + 2 * gridWidth) * 4;
+    for (size_t j = 0; j < gridHeight; ++j) {
+        auto* pixel = center + j * ambientWidth * 4;
+        for (size_t i = 0; i < gridWidth; ++i) {
+            int y = 0, u = 0, v = 0;
+            for (unsigned t = 0; t < 4; ++t) {
+                const size_t row = (4*j + 1 + (t & 2)) * height / (4*gridHeight);
+                const size_t col = (4*i + 1 + (t & 1)*2) * width / (4*gridWidth);
+                y += src[row * stride + col];
+                const auto* uv = vu + (row / 2) * cStride + (col & ~size_t(1));
+                v += uv[0];
+                u += uv[1];
+            }
+            y = (y - 64) * 74 + 128;
+            v -= 512;
+            u -= 512;
+            *pixel++ = std::clamp((y + 102*v) >> 8, 0, 255);
+            *pixel++ = std::clamp((y - 25*u - 52*v) >> 8, 0, 255);
+            *pixel++ = std::clamp((y + 129*u) >> 8, 0, 255);
+            *pixel++ = 255;
+        }
+    }
+    // Pad on the same texture. The renderer interpolates across the boundary just once,
+    // leaving no extra rectangular layer under the rounded viewfinder.
+    const size_t pitch = ambientWidth * 4;
+    auto* first = dst + 2 * gridHeight * pitch;
+    for (size_t j = 0; j < gridHeight; j++) {
+        auto* row = first + j * pitch;
+        for (size_t i = 0; i < 2 * gridWidth; i++) {
+            std::memcpy(row + 4*i, row + 8*gridWidth, 4);
+            std::memcpy(row + 4*(3*gridWidth+i), row + 4*(3*gridWidth-1), 4);
+        }
+    }
+    for (size_t j = 0; j < 2 * gridHeight; j++) {
+        std::memcpy(dst + j*pitch, first, pitch);
+        std::memcpy(first + (gridHeight+j)*pitch, first + (gridHeight-1)*pitch, pitch);
     }
 }

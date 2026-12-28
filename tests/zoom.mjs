@@ -16,3 +16,12 @@ assert.equal(nova[0].ratio,0.55);
 assert.equal(nova[2].mm,88);
 assert.equal(makePresets(0.54999999,5,[])[0].label,'0.6×');
 console.log('Wide label and unrounded hardware request OK');
+
+import { railIndex } from './zoom.mjs.ts';
+assert.equal(railIndex(nova,0.55),0);
+assert.equal(railIndex(nova,1),1);
+assert.equal(railIndex(nova,3.7),2);
+assert.equal(railIndex(nova,20),2);
+assert(Math.abs(railIndex(nova,Math.sqrt(.55))-.5)<1e-6);
+assert.equal(railIndex([],1),0);
+console.log('Lens rail: continuous position, optical stops and boundary clamping OK');

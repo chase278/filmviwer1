@@ -1,6 +1,7 @@
 #include "napi/native_api.h"
 #include "film_negative_processor.h"
 #include <cstring>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -55,8 +56,7 @@ struct AffineWork {
     // Private until the promise resolves. outRef pins the backing store.
     uint8_t* pixels = nullptr;
     size_t count = 0;
-    float ar = 1, br = 0, ag = 1, bg = 0, ab = 1, bb = 0;
-    bool mono = false;
+    float matrix[15] = {};
     bool ok = false;
 };
 
@@ -66,9 +66,7 @@ void AffineExecute(napi_env, void* data)
     if (w->pixels == nullptr) {
         return;
     }
-    FilmNegativeProcessor::ApplyAffine(
-        w->pixels, w->pixels, w->count,
-        w->ar, w->br, w->ag, w->bg, w->ab, w->bb, w->mono);
+    FilmNegativeProcessor::ApplyMatrix(w->pixels, w->pixels, w->count, w->matrix);
     w->ok = true;
 }
 
@@ -96,33 +94,22 @@ void AffineComplete(napi_env env, napi_status status, void* data)
     delete w;
 }
 
-/**
- * applyAffine(buffer, width, height, ar, br, ag, bg, ab, bb): Promise<ArrayBuffer>
- * 在工作线程对 RGBA8888 做逐通道仿射变换，不阻塞 UI 线程。
- */
+// The first three rows of the same color matrix used by ArkUI, copied before queuing.
 napi_value ApplyAffine(napi_env env, napi_callback_info info)
 {
-    size_t argc = 10;
-    napi_value args[10];
+    size_t argc = 4;
+    napi_value args[4];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc < 9) {
-        napi_throw_type_error(env, nullptr, "applyAffine expects 9 arguments");
-        return nullptr;
-    }
-
     void* data = nullptr;
     size_t byteLength = 0;
     int32_t width = 0, height = 0;
-    double ar, br, ag, bg, ab, bb;
-    if (!GetArrayBuffer(env, args[0], &data, &byteLength) ||
+    uint32_t length = 0;
+    if (argc != 4 || !GetArrayBuffer(env, args[0], &data, &byteLength) ||
         !GetInt32(env, args[1], &width) || !GetInt32(env, args[2], &height) ||
-        !GetDouble(env, args[3], &ar) || !GetDouble(env, args[4], &br) ||
-        !GetDouble(env, args[5], &ag) || !GetDouble(env, args[6], &bg) ||
-        !GetDouble(env, args[7], &ab) || !GetDouble(env, args[8], &bb)) {
-        napi_throw_type_error(env, nullptr, "applyAffine: invalid arguments");
+        napi_get_array_length(env, args[3], &length) != napi_ok || length != 20) {
+        napi_throw_type_error(env, nullptr, "applyAffine: expected RGBA, width, height, 4x5 matrix");
         return nullptr;
     }
-
     if (width <= 0 || height <= 0) {
         napi_throw_range_error(env, nullptr, "applyAffine: invalid size");
         return nullptr;
@@ -134,11 +121,18 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
     }
 
     auto* w = new AffineWork();
-    if (argc >= 10) napi_get_value_bool(env, args[9], &w->mono);
     w->count = static_cast<size_t>(width) * static_cast<size_t>(height);
-    w->ar = static_cast<float>(ar); w->br = static_cast<float>(br);
-    w->ag = static_cast<float>(ag); w->bg = static_cast<float>(bg);
-    w->ab = static_cast<float>(ab); w->bb = static_cast<float>(bb);
+    for (uint32_t i = 0; i < 15; ++i) {
+        napi_value element = nullptr;
+        double value = 0;
+        if (napi_get_element(env, args[3], i, &element) != napi_ok || !GetDouble(env, element, &value) ||
+            !std::isfinite(value) || std::abs(value) > 4096) {
+            delete w;
+            napi_throw_type_error(env, nullptr, "applyAffine: invalid matrix");
+            return nullptr;
+        }
+        w->matrix[i] = static_cast<float>(value);
+    }
     // 拷贝输入：async work 执行时原始 ArrayBuffer 可能已被回收
     napi_value promise = nullptr;
     if (napi_create_promise(env, &w->deferred, &promise) != napi_ok) {
@@ -250,8 +244,8 @@ napi_value Nv21ToRgba(napi_env env, napi_callback_info info)
  */
 napi_value Nv21ToRgbaInto(napi_env env, napi_callback_info info)
 {
-    size_t argc = 6;
-    napi_value args[6];
+    size_t argc = 7;
+    napi_value args[7];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     if (argc < 6) {
         napi_throw_type_error(env, nullptr, "nv21ToRgbaInto expects 6 arguments");
@@ -279,7 +273,11 @@ napi_value Nv21ToRgbaInto(napi_env env, napi_callback_info info)
     const int cStride = chromaStride > 0 ? chromaStride : rowStride;
     const size_t needed = static_cast<size_t>(rowStride) * height +
                           static_cast<size_t>(cStride) * (height / 2);
-    const size_t outBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+    bool ambient = false;
+    if (argc == 7) napi_get_value_bool(env, args[6], &ambient);
+    const size_t outBytes = ambient ?
+        FilmNegativeProcessor::ambientWidth * FilmNegativeProcessor::ambientHeight * 4 :
+        static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
     if (src == dst || srcLen < needed) {
         napi_throw_range_error(env, nullptr, "nv21ToRgbaInto: source buffer too small");
         return nullptr;
@@ -289,7 +287,8 @@ napi_value Nv21ToRgbaInto(napi_env env, napi_callback_info info)
         return nullptr;
     }
 
-    FilmNegativeProcessor::Nv21ToRgba(
+    const auto convert = ambient ? FilmNegativeProcessor::AmbientNv21 : FilmNegativeProcessor::Nv21ToRgba;
+    convert(
         static_cast<const uint8_t*>(src), static_cast<uint8_t*>(dst),
         width, height, rowStride, cStride);
 

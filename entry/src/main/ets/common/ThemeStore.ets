@@ -8,7 +8,8 @@ const DOMAIN: number = 0x0000;
 const PREF_FILE: string = 'filmviewer_prefs';
 const KEY_THEME: string = 'theme_mode';
 
-/** AppStorage 键：用户选择的主题档位 */
+/** 玻璃材质开关，首次安装默认关闭。 */
+export const KEY_GLASS: string = 'fvGlassEnabled';
 export const KEY_THEME_MODE: string = 'fvThemeMode';
 /** AppStorage 键：当前实际生效的深浅色（仅「跟随系统」时才会被系统推送更新） */
 export const KEY_COLOR_MODE: string = 'fvColorMode';
@@ -46,6 +47,7 @@ export class ThemeStore {
     try {
       const p: preferences.Preferences =
         preferences.getPreferencesSync(context, { name: PREF_FILE });
+      AppStorage.setOrCreate(KEY_GLASS, p.getSync(KEY_GLASS, false) === true);
       const mode: number = p.getSync(KEY_THEME, ThemeMode.FOLLOW) as number;
       AppStorage.setOrCreate(KEY_THEME_MODE, mode);
       context.getApplicationContext().setColorMode(ThemeStore.toColorMode(mode));
@@ -53,6 +55,17 @@ export class ThemeStore {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'theme apply failed');
       AppStorage.setOrCreate(KEY_THEME_MODE, ThemeMode.FOLLOW);
+    }
+  }
+
+  static glass(context: Context, enabled: boolean): void {
+    AppStorage.setOrCreate(KEY_GLASS, enabled);
+    try {
+      const p = preferences.getPreferencesSync(context, { name: PREF_FILE });
+      p.putSync(KEY_GLASS, enabled);
+      p.flush().catch(() => hilog.warn(DOMAIN, TAG, 'glass preference flush failed'));
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'glass preference unavailable');
     }
   }
 
