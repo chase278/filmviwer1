@@ -13,9 +13,10 @@ async function readTag(source: image.ImageSource, key: image.PropertyKey): Promi
 
 // One instance per meter session. This output never registers an album/PhotoAsset callback.
 export class MeterReader {
-  onLive: (ev: number) => void = () => {};
+  onLive: (ev: number | null) => void = () => {};
   onShot: (ev: number) => void = () => {};
   onFailure: () => void = () => {};
+  onTimeout: () => void = () => {};
   private session: camera.PhotoSession | null = null;
   private output: camera.PhotoOutput | null = null;
   private iso: number = 0;
@@ -23,6 +24,7 @@ export class MeterReader {
   private aperture: number = 0;
   private running: boolean = false;
   private pending: boolean = false;
+  private attempt: number = 0;
   private revision: number = 0;
   private last: number = Number.NaN;
   private timer: number = -1;
@@ -34,9 +36,10 @@ export class MeterReader {
   attach(output: camera.PhotoOutput): void {
     this.output = output;
     output.on('photoAvailable', (err: BusinessError, photo: camera.Photo) => {
-      if (err || !photo) {
+      const waiting = this.pending && this.timer === -1;
+      if (!waiting || err || !photo) {
         if (photo) photo.release().catch(() => {});
-        this.fail();
+        if (waiting) this.fail(this.attempt);
         return;
       }
       this.receive(photo);
@@ -95,38 +98,57 @@ export class MeterReader {
         } catch (e) {}
       }
       const ev = ev100(f, this.micros / 1000000, this.iso);
-      if (!Number.isFinite(ev)) return;
-      // Smooth small AE oscillations, but respond immediately to a changed scene.
-      this.last = Math.abs(ev - this.last) < 0.7 ? this.last * 0.65 + ev * 0.35 : ev;
+      if (!Number.isFinite(ev)) {
+        this.last = Number.NaN;
+        this.onLive(null);
+        return;
+      }
+      // Metadata is change-driven. Finish smoothing even when the scene becomes still.
+      const delta = Math.abs(ev - this.last);
+      const smooth = delta >= 0.05 && delta < 0.7;
+      this.last = smooth ? this.last * 0.65 + ev * 0.35 : ev;
       this.onLive(Math.round(this.last * 10) / 10);
+      if (smooth) this.schedule();
     }, Math.max(125, this.settleUntil - Date.now()));
   }
 
   measure(): void {
     if (!this.running || this.output === null || this.pending) return;
     this.pending = true;
+    const attempt = ++this.attempt;
     const rev = this.revision;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = -1;
       if (!this.running || this.output === null || rev !== this.revision) {
-        this.fail();
+        this.fail(attempt);
         return;
       }
-      this.timeout = setTimeout(() => this.fail(), 7000);
-      this.output.capture().catch(() => this.fail());
+      this.timeout = setTimeout(() => {
+        if (!this.pending || attempt !== this.attempt) return;
+        // photoAvailable has no request ID. A late frame must never satisfy a retry.
+        this.close();
+        this.onTimeout();
+      }, 7000);
+      try {
+        this.output.capture().catch(() => this.fail(attempt));
+      } catch (e) {
+        this.fail(attempt);
+      }
     }, Math.max(0, this.settleUntil - Date.now()));
   }
 
-  private fail(): void {
-    if (!this.pending) return;
+  private fail(attempt: number): void {
+    if (!this.pending || attempt !== this.attempt) return;
     clearTimeout(this.timeout);
     this.pending = false;
     if (this.running) this.onFailure();
+    this.schedule();
   }
 
   private async receive(photo: camera.Photo): Promise<void> {
     const rev = this.revision;
+    const attempt = this.attempt;
     let source: image.ImageSource | null = null;
     try {
       if (!this.pending || !this.running) return;
@@ -138,9 +160,9 @@ export class MeterReader {
       if (!(iso > 0)) iso = await readTag(source, image.PropertyKey.PHOTOGRAPHIC_SENSITIVITY);
       const bias = await readTag(source, image.PropertyKey.EXPOSURE_BIAS_VALUE);
       const ev = ev100(f, time, iso, Number.isFinite(bias) ? bias : 0);
-      if (!this.running || !this.pending) return;
+      if (!this.running || !this.pending || attempt !== this.attempt) return;
       if (rev !== this.revision || !Number.isFinite(ev)) {
-        this.fail();
+        this.fail(attempt);
         return;
       }
       clearTimeout(this.timeout);
@@ -151,7 +173,7 @@ export class MeterReader {
       this.settleUntil = Date.now() + 600;
       this.schedule();
     } catch (e) {
-      this.fail();
+      this.fail(attempt);
     } finally {
       if (source !== null) await source.release().catch(() => {});
       await photo.release().catch(() => {});

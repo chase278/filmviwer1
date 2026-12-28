@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
-import { GATES, FOCALS, ev100, exifNumber, recommend, nearest, TIMES, planFrame, timeLabel } from './meter.mjs.ts';
+import { GATES, FOCALS, SPEEDS, STOPS, TIMES, CORRECTIONS, rulerPosition, ev100, exifNumber, recommend, nearest, planFrame, timeLabel } from './meter.mjs.ts';
 const near=(a,b)=>assert(Math.abs(a-b)<1e-8, a+' vs '+b);
+for (const values of [FOCALS, SPEEDS, STOPS, TIMES, CORRECTIONS]) {
+  const pitch = values === CORRECTIONS ? 22 : values === TIMES ? 48 : 38;
+  for (let i = 0; i < values.length; i++) {
+    const at = dx => values[Math.round(rulerPosition(i, dx, pitch, values.length))];
+    assert.equal(at(0), values[i]);
+    assert.equal(at(-pitch * 0.49), values[i]);
+    assert.equal(at(pitch * 0.51), values[Math.max(0, i - 1)]);
+    assert.equal(at(-pitch), values[Math.min(values.length - 1, i + 1)]);
+    assert.equal(at(10000), values[0]);
+    assert.equal(at(-10000), values.at(-1));
+  }
+}
+near(rulerPosition(5, 9.5, 38, 23), 4.75);
+near(CORRECTIONS[rulerPosition(9, -22, 22, 19)], 1/3);
+near(CORRECTIONS[rulerPosition(9, 22, 22, 19)], -1/3);
+console.log('Meter ruler: all focal lengths, ISO, apertures, shutter times and EV stops OK');
 near(exifNumber('f/1.4'),1.4);
 near(exifNumber('28/10'),2.8);
 near(exifNumber('1/100 sec.'),.01);

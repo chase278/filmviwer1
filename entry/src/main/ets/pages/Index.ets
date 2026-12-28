@@ -310,7 +310,7 @@ struct Index {
 
   private makeReader(): MeterReader {
     const source = new MeterReader();
-    source.onLive = (ev: number) => {
+    source.onLive = (ev: number | null) => {
       if (source === this.reader && !this.changing) this.liveEV = ev;
     };
     source.onShot = (ev: number) => {
@@ -323,6 +323,11 @@ struct Index {
       if (source !== this.reader) return;
       this.measuring = false;
       this.meterNote = '没有读到完整的曝光参数，请重测';
+    };
+    source.onTimeout = () => {
+      if (source !== this.reader) return;
+      this.teardown();
+      this.status = '测光超时，请重新开启相机';
     };
     return source;
   }
@@ -352,7 +357,10 @@ struct Index {
     this.reader.reframe();
     const normal = this.cam.focalSteps.find((z: ZoomPreset) => Math.abs(z.ratio - 1) < 0.01 && z.mm > 0);
     this.baseMM = normal ? normal.mm : 0;
-    this.applyZoom(this.framePlan(false).zoom, false);
+    const requested = this.framePlan(false).zoom;
+    if (Math.abs(this.applyZoom(requested, false) - requested) >= 0.004) {
+      this.meterNote = '当前镜头无法切换倍率，已按实际视角取景';
+    }
   }
 
   private async switchMode(toMeter: boolean): Promise<void> {
@@ -448,21 +456,23 @@ struct Index {
     return zoomLabel(this.zoomValue, this.zoomMin) + (active && active.mm > 0 ? '  ·  ' + Math.round(active.mm) + ' mm' : '');
   }
 
-  private applyZoom(ratio: number, smooth: boolean = true): void {
+  private applyZoom(ratio: number, smooth: boolean = true): number {
     clearTimeout(this.zoomTimer);
     this.zoomTimer = -1;
-    if (this.cam === null || !this.started || this.capturing) return;
+    if (this.cam === null || !this.started || this.capturing) return this.zoomValue;
     const target = Math.max(this.zoomMin, Math.min(this.zoomMax, ratio));
-    if (Math.abs(target - this.zoomValue) < 0.004) return;
+    if (Math.abs(target - this.zoomValue) < 0.004) return this.zoomValue;
     if (!this.cam.setZoom(target, smooth)) {
       this.status = '当前镜头不支持该倍率';
-      return;
+      this.zoomValue = this.cam.readZoom();
+      return this.zoomValue;
     }
     this.zoomValue = target;
     clearTimeout(this.zoomReadback);
     this.zoomReadback = setTimeout(() => {
       if (this.cam !== null && this.started) this.zoomValue = this.cam.readZoom();
     }, smooth ? 800 : 150);
+    return this.zoomValue;
   }
 
   private pinchZoom(scale: number): void {
@@ -652,7 +662,9 @@ struct Index {
     this.shotMatrix = this.isNeg ? buildFilterMatrix(this.params) : null;
     this.status = '正在拍摄…';
     this.photoTimer = setTimeout(() => {
-      if (this.cam !== null) this.cam.onCaptureError();
+      // This output has no request ID. Retire it so a late asset cannot fulfill a retry.
+      this.teardown();
+      this.status = '拍摄超时，请重新开启相机';
     }, 12000);
     this.cam.capture();
   }
@@ -948,7 +960,7 @@ struct Index {
           }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(22)
           .backgroundColor(Palette.CHIP_BG)
           Text('胶片测光').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
-          Text('在顶部进入「测光」，选择画幅与镜头实际焦距，再设胶卷 ISO 和光圈或快门。轻点测光会在内存中取样并锁定读数，不保存照片。支持实时数据时可切到实时测光。手机按相机自动曝光估算反射光，画幅遮罩只辅助构图。长曝光请查阅胶卷说明。')
+          Text('在顶部进入「测光」，先选画幅。点选焦距、ISO、光圈或补偿，左右滑动刻度尺或轻点刻度选档。焦距按镜头上的实际毫米数设置，松手后改变取景。点「光圈优先」可改用快门优先。轻点「测光」在内存中取样并锁定读数，不保存照片。支持实时数据时可切到实时测光。读数来自手机自动曝光，画幅遮罩仅辅助构图。长曝光请查阅胶卷说明。')
             .fontSize(15).fontColor(Palette.TEXT1).lineHeight(24).width('100%')
             .padding(20).borderRadius(22).backgroundColor(Palette.CHIP_BG)
           Text('FilmViewer   /   2.1.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })

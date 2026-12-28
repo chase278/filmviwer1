@@ -88,7 +88,7 @@ export struct LensRail {
   @Prop @Watch('syncPosition') steps: ZoomPreset[] = [];
   @Prop @Watch('syncPosition') ratio: number = 1;
   @Prop available: boolean = true;
-  selectLens: (z: number) => void = () => {};
+  selectLens: (z: number) => number = (z: number) => z;
   private readonly cell: number = 50;
   @State private travel: number = 0;
   @State private elongation: number = 0;
@@ -190,8 +190,8 @@ export struct LensRail {
       this.settle(railIndex(this.steps, this.ratio) * this.cell);
       return;
     }
-    this.settle(i * this.cell);
-    this.selectLens(this.steps[i].ratio);
+    const accepted = this.selectLens(this.steps[i].ratio);
+    this.settle(railIndex(this.steps, accepted) * this.cell);
   }
 
   build() {

@@ -1,6 +1,7 @@
+import { curves } from '@kit.ArkUI';
 import { GlassKey } from './GlassControls';
 import { Palette } from '../common/DesignTokens';
-import { CORRECTIONS, FOCALS, GATES, SPEEDS, STOPS, TIMES, nearest, recommend, signedStop, timeLabel } from '../common/Meter';
+import { CORRECTIONS, FOCALS, GATES, SPEEDS, STOPS, TIMES, nearest, recommend, rulerPosition, signedStop, timeLabel } from '../common/Meter';
 import { GlassDock } from './GlassPanel';
 
 @Observed
@@ -25,15 +26,18 @@ export struct MeterPanel {
   @Prop live: boolean = false;
   @Prop busy: boolean = false;
   @Prop note: string = '';
-  @State private field: number = 0;
-  private list: Scroller = new Scroller();
-  private scrollTimer: number = -1;
+  @State private field: number = 1;
+  @State private dialPosition: number = 0;
+  @State private mark: number = 0;
+  @State private rulerWidth: number = 300;
+  @State private dragging: boolean = false;
+  private origin: number = 0;
   measure: () => void = () => {};
   toggle: () => void = () => {};
   reframe: () => void = () => {};
 
-  aboutToDisappear(): void {
-    clearTimeout(this.scrollTimer);
+  aboutToAppear(): void {
+    this.focusField(1);
   }
 
   private exact(): number {
@@ -107,12 +111,51 @@ export struct MeterPanel {
   }
 
   private focusField(i: number): void {
+    if (this.dragging) return;
     this.field = i;
-    clearTimeout(this.scrollTimer);
-    this.scrollTimer = setTimeout(() => {
-      const pos = this.choices().indexOf(this.current(this.field));
-      if (pos >= 0) this.list.scrollToIndex(pos, false, ScrollAlign.CENTER);
-    }, 30);
+    this.mark = Math.max(0, this.choices().indexOf(this.current(i)));
+    this.dialPosition = this.mark;
+  }
+
+  private pitch(): number {
+    if (this.field === 4) return 22;
+    if (this.field === 3 && !this.setup.aperturePriority) return 48;
+    return 38;
+  }
+
+  private move(dx: number): void {
+    if (!this.dragging) return;
+    this.dialPosition = rulerPosition(this.origin, dx, this.pitch(), this.choices().length);
+    const index = Math.round(this.dialPosition);
+    if (index === this.mark) return;
+    this.mark = index;
+    // Only move the camera once, when the user releases the focal length ruler.
+    if (this.field !== 1) this.select(this.choices()[index]);
+  }
+
+  private snap(index: number): void {
+    this.dragging = false;
+    this.mark = index;
+    this.getUIContext().animateTo({ curve: curves.springMotion(0.26, 0.82) }, () => {
+      this.dialPosition = index;
+    });
+    this.select(this.choices()[index]);
+  }
+
+  private label(i: number): string {
+    const n = i === 1 && this.field === 1 && this.dragging ? FOCALS[this.mark] : this.current(i);
+    return this.valueText(i, n, false);
+  }
+
+  private tickLabel(v: number): string {
+    if (this.field === 4) return Number.isInteger(v) ? signedStop(v) : '';
+    if (this.field === 3 && !this.setup.aperturePriority) return timeLabel(v);
+    return String(v);
+  }
+
+  private fade(i: number): number {
+    const inset = this.rulerWidth / 2 - Math.abs(i - this.mark) * this.pitch();
+    return Math.min(1, Math.max(0.08, inset / 42));
   }
 
   private select(value: number): void {
@@ -129,12 +172,74 @@ export struct MeterPanel {
   }
 
   private priority(): void {
+    if (this.dragging) return;
     if (this.reading !== null) {
       if (this.setup.aperturePriority) this.setup.seconds = nearest(TIMES, this.exact());
       else this.setup.aperture = nearest(STOPS, this.exact());
     }
     this.setup.aperturePriority = !this.setup.aperturePriority;
     this.focusField(3);
+  }
+
+  @Builder
+  tick(v: number, i: number) {
+    Column({ space: 3 }) {
+      Stack({ alignContent: Alignment.Bottom }) {
+        Row().width(1.4).height(this.field !== 4 || Number.isInteger(v) ? 17 : 11)
+          .borderRadius(1).backgroundColor(Palette.TEXT2).opacity(0.76)
+        if (i < this.choices().length - 1) {
+          Row().width(1).height(8).backgroundColor(Palette.TEXT2).opacity(0.38)
+            .translate({ x: this.pitch() / 2 })
+          if (this.field !== 4) {
+            Row().width(1).height(6).backgroundColor(Palette.TEXT2).opacity(0.32)
+              .translate({ x: this.pitch() / 4 })
+            Row().width(1).height(6).backgroundColor(Palette.TEXT2).opacity(0.32)
+              .translate({ x: this.pitch() * 0.75 })
+          }
+        }
+      }.height(24).width(this.pitch())
+      Text(this.tickLabel(v)).fontSize(11).maxLines(1).height(16).width(this.pitch())
+        .minFontSize(9).maxFontSize(11).textAlign(TextAlign.Center)
+        .fontWeight(this.mark === i ? FontWeight.Bold : FontWeight.Regular)
+        .fontColor(this.mark === i ? Palette.ACCENT : Palette.TEXT2)
+    }.translate({ x: i * this.pitch() }).opacity(this.fade(i))
+  }
+
+  @Builder
+  ruler() {
+    Stack() {
+      // A single translated strip keeps the scale under the fixed centre needle.
+      Stack() {
+        ForEach(this.choices(), (v: number, i: number) => {
+          this.tick(v, i)
+        }, (v: number) => String(this.field) + '-' + String(this.setup.aperturePriority) + '-' + String(v))
+      }.width('100%').height('100%').translate({ x: -this.dialPosition * this.pitch() })
+        .hitTestBehavior(HitTestMode.None)
+      Row().width(2.6).height(25).borderRadius(2).backgroundColor(Palette.ACCENT)
+        .translate({ y: -10 }).hitTestBehavior(HitTestMode.None)
+    }.width('100%').height(56).clip(true).enabled(!this.busy || this.field !== 1)
+      .onAreaChange((_old: Area, now: Area) => { this.rulerWidth = Number(now.width); })
+      .accessibilityText(this.title(this.field) + ' ' + this.label(this.field) + '，左右滑动调节')
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({ direction: PanDirection.Horizontal, distance: 4 })
+          .onActionStart((e: GestureEvent) => {
+            this.origin = this.mark;
+            this.dragging = true;
+            this.move(e.offsetX);
+          })
+          .onActionUpdate((e: GestureEvent) => this.move(e.offsetX))
+          .onActionEnd((e: GestureEvent) => {
+            this.move(e.offsetX);
+            this.snap(this.mark);
+          })
+          .onActionCancel(() => { if (this.dragging) this.snap(this.origin); }),
+        TapGesture().onAction((e: GestureEvent) => {
+          if (!e.fingerList.length) return;
+          const dx = this.rulerWidth / 2 - e.fingerList[0].localX;
+          const index = Math.round(this.mark - dx / this.pitch());
+          if (index >= 0 && index < this.choices().length) this.snap(index);
+        })
+      ))
   }
 
   build() {
@@ -150,7 +255,7 @@ export struct MeterPanel {
             available: !this.busy, action: () => this.toggle() }).width(52)
         }
         GlassKey({ label: this.busy ? '读取中' : (this.reading === null ? '测光' : '重测'),
-          keyHeight: 44, textSize: 15, primary: true, available: !this.busy, action: () => this.measure() }).width(66)
+          keyHeight: 44, textSize: 15, primary: true, available: !this.busy && !this.dragging, action: () => this.measure() }).width(66)
       }.width('100%').height(56).padding({ left: 6 })
       Divider().color(Palette.CHIP_BORDER).margin({ top: 6, bottom: 6 })
       Row({ space: 2 }) {
@@ -159,7 +264,7 @@ export struct MeterPanel {
             Column({ space: 3 }) {
               Text(this.title(i)).fontSize(11).minFontSize(9).maxFontSize(11).maxLines(1)
                 .fontColor(this.field === i ? Palette.ACCENT : Palette.TEXT2)
-              Text(this.valueText(i, this.current(i), false)).fontSize(15).minFontSize(10).maxFontSize(15)
+              Text(this.label(i)).fontSize(15).minFontSize(10).maxFontSize(15)
                 .maxLines(1).fontWeight(FontWeight.Medium)
                 .fontColor(this.field === i ? Palette.ACCENT : Palette.TEXT1)
             }
@@ -168,17 +273,19 @@ export struct MeterPanel {
           .onClick(() => this.focusField(i))
         }, (i: number) => String(i))
       }.width('100%')
-      List({ scroller: this.list, space: 4 }) {
-        ForEach(this.choices(), (v: number) => {
-          ListItem() {
-            Button(this.valueText(this.field, v, true)).height(38).fontSize(14).padding({ left: 12, right: 12 })
-              .backgroundColor(v === this.current(this.field) ? Palette.ACCENT : Palette.CHIP_BG)
-              .fontColor(v === this.current(this.field) ? Palette.ON : Palette.TEXT1)
-              .enabled(!this.busy || this.field >= 2).onClick(() => this.select(v))
-          }
-        }, (v: number) => String(this.field) + '-' + String(this.setup.aperturePriority) + '-' + v.toString())
-      }.listDirection(Axis.Horizontal).width('100%').height(48).alignListItem(ListItemAlign.Center)
-        .scrollBar(BarState.Off).margin({ top: 4 })
+      if (this.field === 0) {
+        Row({ space: 3 }) {
+          ForEach(GATE_IDS, (v: number) => {
+            Button(this.valueText(0, v, false)).height(38).fontSize(13).padding(0).layoutWeight(1)
+              .backgroundColor(v === this.setup.gate ? Palette.ACCENT : Palette.CHIP_BG)
+              .fontColor(v === this.setup.gate ? Palette.ON : Palette.TEXT1)
+              .accessibilityText(GATES[v].label)
+              .enabled(!this.busy).onClick(() => this.select(v))
+          })
+        }.width('100%').height(56)
+      } else {
+        this.ruler()
+      }
       Row({ space: 8 }) {
         Button(this.setup.aperturePriority ? '光圈优先 ⇄' : '快门优先 ⇄').fontSize(12).height(38)
           .padding({ left: 10, right: 10 }).backgroundColor(Palette.ACCENT_SOFT).fontColor(Palette.ACCENT)

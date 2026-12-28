@@ -18,6 +18,11 @@ export const STOPS: number[] = [1, 1.2, 1.4, 1.7, 1.8, 2, 2.4, 2.8, 3.5, 4, 4.5,
 export const TIMES: number[] = [1/8000, 1/4000, 1/2000, 1/1000, 1/500, 1/250, 1/125, 1/60, 1/30, 1/15, 1/8, 1/4, 1/2, 1, 2, 4, 8, 15, 30, 60];
 export const CORRECTIONS: number[] = [-3, -8/3, -7/3, -2, -5/3, -4/3, -1, -2/3, -1/3, 0, 1/3, 2/3, 1, 4/3, 5/3, 2, 7/3, 8/3, 3];
 
+// Keep a fractional index while dragging. A stop is one preset, even for irregular focal lengths.
+export function rulerPosition(start: number, dx: number, pitch: number, count: number): number {
+  return Math.max(0, Math.min(count - 1, start - dx / pitch));
+}
+
 export function exifNumber(text: string): number {
   // The platform may return a rational, "f/1.4", "1/100 sec." or "0.00 EV".
   const match = text.trim().match(/^(?:f\s*\/?\s*|iso\s*)?([+-]?\d+(?:[.,]\d+)?)(?:\s*\/\s*(\d+(?:[.,]\d+)?))?\s*(?:sec\.?|s|ev)?$/i);

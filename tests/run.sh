@@ -18,3 +18,4 @@ node --experimental-strip-types "$tmp/zoom.mjs"
 cp entry/src/main/ets/common/Meter.ets "$tmp/meter.mjs.ts"
 cp tests/meter.mjs "$tmp/"
 node --experimental-strip-types "$tmp/meter.mjs"
+node --experimental-strip-types tests/meter-reader.mjs
