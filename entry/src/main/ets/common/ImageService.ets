@@ -3,7 +3,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { FilterParams, ChannelLevels, wbFromCast } from './FilmFilter';
+import { FilterParams, ChannelLevels, identityMatrix, wbFromCast } from './FilmFilter';
 import native from 'libfilmviewer_napi.so';
 
 const TAG: string = 'FilmViewer';
@@ -32,6 +32,8 @@ interface CastSample {
  */
 export class ImageService {
   private ctx: common.UIAbilityContext;
+  // Only full-size decodes share the queue. Camera processing and gallery writes may overlap.
+  private rendering: Promise<void> = Promise.resolve();
 
   constructor(context: common.UIAbilityContext) {
     this.ctx = context;
@@ -96,7 +98,9 @@ export class ImageService {
    * 成片处理：把矩阵系数换算成仿射参数，交给 Native 工作线程。
    * 与 GPU 预览矩阵严格等价，保证「所见即所得」。
    */
-  async processFinal(pm: image.PixelMap, matrix: number[]): Promise<image.PixelMap> {
+  private async processFinal(pm: image.PixelMap, matrix: number[]): Promise<image.PixelMap> {
+    if (pm.isEditable && await native.tryApplyPixelMap(pm, matrix)) return pm;
+    // Older systems and decoders that cannot expose writable RGBA pixels.
     const info: image.ImageInfo = await pm.getImageInfo();
     const w: number = info.size.width;
     const h: number = info.size.height;
@@ -113,13 +117,26 @@ export class ImageService {
     });
   }
 
-  // Read only the temporary asset received for this capture.
-  private requestSource(asset: photoAccessHelper.PhotoAsset): Promise<image.ImageSource> {
+  // Only the temporary asset for this shutter event is read.
+  private requestSource(asset: photoAccessHelper.PhotoAsset, mode: photoAccessHelper.DeliveryMode):
+    Promise<image.ImageSource> {
     return new Promise<image.ImageSource>((resolve, reject) => {
-      let finished: boolean = false;
+      let finished = false;
+      let expired = false;
+      let requestId = '';
+      const cancel = async (): Promise<void> => {
+        if (!expired || !requestId) return;
+        try {
+          await photoAccessHelper.MediaAssetManager.cancelRequest(this.ctx, requestId);
+        } catch (e) {
+          // The request may already have finished. Late callbacks release their own source.
+        }
+      };
       const timeout = setTimeout(() => {
         finished = true;
+        expired = true;
         reject(new Error('camera image timed out'));
+        cancel();
       }, 15000);
       const handler: photoAccessHelper.MediaAssetDataHandler<image.ImageSource> = {
         onDataPrepared: (source: image.ImageSource): void => {
@@ -133,57 +150,103 @@ export class ImageService {
           else reject(new Error('camera image unavailable'));
         }
       };
-      photoAccessHelper.MediaAssetManager.requestImage(this.ctx, asset,
-        { deliveryMode: photoAccessHelper.DeliveryMode.HIGH_QUALITY_MODE }, handler)
-        .catch((err: BusinessError) => {
-          clearTimeout(timeout);
-          finished = true;
-          reject(new Error('camera image request ' + err.code));
-        });
+      try {
+        photoAccessHelper.MediaAssetManager.requestImage(this.ctx, asset, { deliveryMode: mode }, handler)
+          .then((id: string) => {
+            requestId = id;
+            cancel();
+          }).catch((err: BusinessError) => {
+            clearTimeout(timeout);
+            finished = true;
+            reject(new Error('camera image request ' + err.code));
+          });
+      } catch (e) {
+        clearTimeout(timeout);
+        finished = true;
+        reject(e as Error);
+      }
     });
   }
 
-  private async renderPhoto(asset: photoAccessHelper.PhotoAsset, matrix: number[]): Promise<ArrayBuffer> {
-    const source = await this.requestSource(asset);
-    let processed: image.PixelMap;
-    try {
-      const pm = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+  private async photoSource(asset: photoAccessHelper.PhotoAsset, fastPixels: number): Promise<image.ImageSource> {
+    if (fastPixels > 0) {
+      let first: image.ImageSource | null = null;
       try {
-        processed = await this.processFinal(pm, matrix);
-      } finally {
-        await pm.release();
+        first = await this.requestSource(asset, photoAccessHelper.DeliveryMode.FAST_MODE);
+        const size = (await first.getImageInfo()).size;
+        hilog.info(DOMAIN, TAG, 'fast source=%{public}dx%{public}d expected=%{public}d',
+          size.width, size.height, fastPixels);
+        if (size.width * size.height >= fastPixels) return first;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'fast image unavailable, requesting full quality');
       }
-    } finally {
-      await source.release();
+      // Some devices only return a thumbnail in stage one. Never enlarge it for export.
+      if (first !== null) await first.release().catch(() => {});
     }
+    return this.requestSource(asset, photoAccessHelper.DeliveryMode.HIGH_QUALITY_MODE);
+  }
+
+  private async renderPhoto(source: image.ImageSource, matrix: number[], started: number, ready: number):
+    Promise<ArrayBuffer> {
+    const decoding = Date.now();
+    let pm: image.PixelMap;
     try {
+      pm = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888, editable: true });
+    } finally {
+      await source.release().catch(() => {});
+    }
+    const decoded = Date.now();
+    let processed: image.PixelMap = pm;
+    try {
+      processed = await this.processFinal(pm, matrix);
+      const transformed = Date.now();
       const packer = image.createImagePacker();
       try {
-        return await packer.packToData(processed, { format: 'image/jpeg', quality: 95 });
+        const jpg = await packer.packToData(processed, { format: 'image/jpeg', quality: 95 });
+        hilog.info(DOMAIN, TAG,
+          'timings source=%{public}d queue=%{public}d decode=%{public}d transform=%{public}d jpeg=%{public}d ' +
+          'direct=%{public}d bytes=%{public}d', ready - started, decoding - ready, decoded - decoding,
+          transformed - decoded, Date.now() - transformed, pm === processed ? 1 : 0, jpg.byteLength);
+        return jpg;
       } finally {
-        await packer.release();
+        await packer.release().catch(() => {});
       }
     } finally {
-      await processed.release();
+      if (processed !== pm) await processed.release().catch(() => {});
+      await pm.release().catch(() => {});
     }
   }
 
-  async saveShot(asset: photoAccessHelper.PhotoAsset, matrix: number[] | null): Promise<boolean> {
+  async saveShot(asset: photoAccessHelper.PhotoAsset, matrix: number[] | null, fastPixels: number = 0):
+    Promise<boolean> {
     const helper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
-    const change = new photoAccessHelper.MediaAssetChangeRequest(asset);
+    const identity = identityMatrix();
+    if (matrix !== null && matrix.length === identity.length && matrix.every((v: number, i: number) => v === identity[i])) {
+      matrix = null;
+    }
     if (matrix !== null) {
+      const filter = matrix;
       try {
-        const jpg = await this.renderPhoto(asset, matrix);
+        const started = Date.now();
+        const source = await this.photoSource(asset, fastPixels);
+        const ready = Date.now();
+        const job = this.rendering.then(() => this.renderPhoto(source, filter, started, ready));
+        // Do not retain JPEG data in the tail or let a failure block subsequent photos.
+        this.rendering = job.then(() => {}, () => {});
+        const jpg = await job;
+        const writing = Date.now();
+        const change = new photoAccessHelper.MediaAssetChangeRequest(asset);
         change.addResource(photoAccessHelper.ResourceType.IMAGE_RESOURCE, jpg);
         change.saveCameraPhoto();
         await helper.applyChanges(change);
+        hilog.info(DOMAIN, TAG, 'timings commit=%{public}d', Date.now() - writing);
         return true;
       } catch (e) {
         const err = e as BusinessError;
         hilog.warn(DOMAIN, TAG, 'filtered save failed %{public}s', err.message);
       }
     }
-    // A failed edit must not lose the only copy of a shot.
+    // The system can save an unmodified capture directly. Use a fresh request after a failed edit.
     const original = new photoAccessHelper.MediaAssetChangeRequest(asset);
     original.saveCameraPhoto();
     await helper.applyChanges(original);

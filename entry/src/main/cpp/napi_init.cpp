@@ -1,5 +1,7 @@
 #include "napi/native_api.h"
 #include "film_negative_processor.h"
+#include <multimedia/image_framework/image/pixelmap_native.h>
+#include <dlfcn.h>
 #include <cstring>
 #include <cmath>
 #include <string>
@@ -51,18 +53,54 @@ napi_value RejectDeferred(napi_env env, napi_deferred deferred, const char* msg)
 struct AffineWork {
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
-    /** 预先在主线程创建好的输出 ArrayBuffer 引用 */
+    // Pin the private PixelMap or the legacy ArrayBuffer until the worker finishes.
     napi_ref outRef = nullptr;
-    // Private until the promise resolves. outRef pins the backing store.
+    OH_PixelmapNative* map = nullptr;
+    bool applied = false;
     uint8_t* pixels = nullptr;
     size_t count = 0;
     float matrix[15] = {};
     bool ok = false;
+
+    ~AffineWork() {
+        if (map) OH_PixelmapNative_Release(map);
+    }
 };
+
+// PixelMap conversion is API 12. Resolve the API 15 lock pair at runtime so
+// API 12–14 devices can still load the module and use the buffer path.
+bool TryFilterMap(AffineWork& w)
+{
+    static const auto lock = reinterpret_cast<decltype(&OH_PixelmapNative_AccessPixels)>(
+        dlsym(RTLD_DEFAULT, "OH_PixelmapNative_AccessPixels"));
+    static const auto unlock = reinterpret_cast<decltype(&OH_PixelmapNative_UnaccessPixels)>(
+        dlsym(RTLD_DEFAULT, "OH_PixelmapNative_UnaccessPixels"));
+    if (!lock || !unlock) return true;
+
+    OH_Pixelmap_ImageInfo* info = nullptr;
+    if (OH_PixelmapImageInfo_Create(&info) != IMAGE_SUCCESS || !info) return true;
+    uint32_t width = 0, height = 0, stride = 0;
+    int32_t format = 0;
+    const bool valid = OH_PixelmapNative_GetImageInfo(w.map, info) == IMAGE_SUCCESS &&
+        OH_PixelmapImageInfo_GetPixelFormat(info, &format) == IMAGE_SUCCESS && format == PIXEL_FORMAT_RGBA_8888 &&
+        OH_PixelmapImageInfo_GetWidth(info, &width) == IMAGE_SUCCESS &&
+        OH_PixelmapImageInfo_GetHeight(info, &height) == IMAGE_SUCCESS &&
+        OH_PixelmapImageInfo_GetRowStride(info, &stride) == IMAGE_SUCCESS;
+    OH_PixelmapImageInfo_Release(info);
+    void* addr = nullptr;
+    if (!valid || lock(w.map, &addr) != IMAGE_SUCCESS) return true;
+    w.applied = FilmNegativeProcessor::ApplyRows(static_cast<uint8_t*>(addr), width, height, stride, w.matrix);
+    // An unlock failure after a write must never trigger a second inversion.
+    return unlock(w.map) == IMAGE_SUCCESS;
+}
 
 void AffineExecute(napi_env, void* data)
 {
     auto* w = static_cast<AffineWork*>(data);
+    if (w->map) {
+        w->ok = TryFilterMap(*w);
+        return;
+    }
     if (w->pixels == nullptr) {
         return;
     }
@@ -73,7 +111,11 @@ void AffineExecute(napi_env, void* data)
 void AffineComplete(napi_env env, napi_status status, void* data)
 {
     auto* w = static_cast<AffineWork*>(data);
-    if (status == napi_ok && w->ok) {
+    if (status == napi_ok && w->ok && w->map) {
+        napi_value result = nullptr;
+        napi_get_boolean(env, w->applied, &result);
+        napi_resolve_deferred(env, w->deferred, result);
+    } else if (status == napi_ok && w->ok) {
         napi_value outBuf = nullptr;
         void* outData = nullptr;
         size_t outLen = 0;
@@ -94,7 +136,70 @@ void AffineComplete(napi_env env, napi_status status, void* data)
     delete w;
 }
 
-// The first three rows of the same color matrix used by ArkUI, copied before queuing.
+// Copy the first three rows of the ArkUI matrix before starting asynchronous work.
+bool CopyMatrix(napi_env env, napi_value matrix, float* out)
+{
+    uint32_t length = 0;
+    if (napi_get_array_length(env, matrix, &length) != napi_ok || length != 20) return false;
+    for (uint32_t i = 0; i < 15; ++i) {
+        napi_value element = nullptr;
+        double value = 0;
+        if (napi_get_element(env, matrix, i, &element) != napi_ok || !GetDouble(env, element, &value) ||
+            !std::isfinite(value) || std::abs(value) > 4096) return false;
+        out[i] = static_cast<float>(value);
+    }
+    return true;
+}
+
+napi_value QueueAffine(napi_env env, AffineWork* w, napi_value owner)
+{
+    napi_value promise = nullptr;
+    if (napi_create_reference(env, owner, 1, &w->outRef) != napi_ok ||
+        napi_create_promise(env, &w->deferred, &promise) != napi_ok) {
+        if (w->outRef) napi_delete_reference(env, w->outRef);
+        delete w;
+        napi_throw_error(env, nullptr, "cannot retain image for processing");
+        return nullptr;
+    }
+    napi_value resourceName = nullptr;
+    napi_create_string_utf8(env, "filmviewer.applyAffine", NAPI_AUTO_LENGTH, &resourceName);
+    if (napi_create_async_work(env, nullptr, resourceName,
+                               AffineExecute, AffineComplete, w, &w->work) != napi_ok ||
+        napi_queue_async_work(env, w->work) != napi_ok) {
+        RejectDeferred(env, w->deferred, "applyAffine: cannot queue work");
+        if (w->work) napi_delete_async_work(env, w->work);
+        napi_delete_reference(env, w->outRef);
+        delete w;
+    }
+    return promise;
+}
+
+napi_value TryApplyPixelMap(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2];
+    auto* w = new AffineWork();
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
+        argc != 2 || !CopyMatrix(env, args[1], w->matrix)) {
+        delete w;
+        napi_throw_type_error(env, nullptr, "tryApplyPixelMap: expected PixelMap and 4x5 matrix");
+        return nullptr;
+    }
+    if (OH_PixelmapNative_ConvertPixelmapNativeFromNapi(env, args[0], &w->map) != IMAGE_SUCCESS || !w->map) {
+        delete w;
+        napi_deferred deferred = nullptr;
+        napi_value result = nullptr, promise = nullptr;
+        if (napi_create_promise(env, &deferred, &promise) != napi_ok) {
+            napi_throw_error(env, nullptr, "tryApplyPixelMap: cannot create promise");
+            return nullptr;
+        }
+        napi_get_boolean(env, false, &result);
+        napi_resolve_deferred(env, deferred, result);
+        return promise;
+    }
+    return QueueAffine(env, w, args[0]);
+}
+
 napi_value ApplyAffine(napi_env env, napi_callback_info info)
 {
     size_t argc = 4;
@@ -103,10 +208,8 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
     void* data = nullptr;
     size_t byteLength = 0;
     int32_t width = 0, height = 0;
-    uint32_t length = 0;
     if (argc != 4 || !GetArrayBuffer(env, args[0], &data, &byteLength) ||
-        !GetInt32(env, args[1], &width) || !GetInt32(env, args[2], &height) ||
-        napi_get_array_length(env, args[3], &length) != napi_ok || length != 20) {
+        !GetInt32(env, args[1], &width) || !GetInt32(env, args[2], &height)) {
         napi_throw_type_error(env, nullptr, "applyAffine: expected RGBA, width, height, 4x5 matrix");
         return nullptr;
     }
@@ -122,22 +225,9 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
 
     auto* w = new AffineWork();
     w->count = static_cast<size_t>(width) * static_cast<size_t>(height);
-    for (uint32_t i = 0; i < 15; ++i) {
-        napi_value element = nullptr;
-        double value = 0;
-        if (napi_get_element(env, args[3], i, &element) != napi_ok || !GetDouble(env, element, &value) ||
-            !std::isfinite(value) || std::abs(value) > 4096) {
-            delete w;
-            napi_throw_type_error(env, nullptr, "applyAffine: invalid matrix");
-            return nullptr;
-        }
-        w->matrix[i] = static_cast<float>(value);
-    }
-    // 拷贝输入：async work 执行时原始 ArrayBuffer 可能已被回收
-    napi_value promise = nullptr;
-    if (napi_create_promise(env, &w->deferred, &promise) != napi_ok) {
+    if (!CopyMatrix(env, args[3], w->matrix)) {
         delete w;
-        napi_throw_error(env, nullptr, "applyAffine: cannot create promise");
+        napi_throw_type_error(env, nullptr, "applyAffine: invalid matrix");
         return nullptr;
     }
 
@@ -150,29 +240,9 @@ napi_value ApplyAffine(napi_env env, napi_callback_info info)
         napi_throw_error(env, nullptr, "applyAffine: cannot allocate output buffer");
         return nullptr;
     }
-    if (napi_create_reference(env, outBuf, 1, &w->outRef) != napi_ok) {
-        delete w;
-        napi_throw_error(env, nullptr, "applyAffine: cannot retain output buffer");
-        return nullptr;
-    }
-
     w->pixels = static_cast<uint8_t*>(outData);
     std::memcpy(w->pixels, data, expected);
-    napi_value resourceName = nullptr;
-    napi_create_string_utf8(env, "filmviewer.applyAffine", NAPI_AUTO_LENGTH, &resourceName);
-    if (napi_create_async_work(env, nullptr, resourceName,
-                               AffineExecute, AffineComplete, w, &w->work) != napi_ok ||
-        napi_queue_async_work(env, w->work) != napi_ok) {
-        RejectDeferred(env, w->deferred, "applyAffine: cannot queue work");
-        if (w->work != nullptr) {
-            napi_delete_async_work(env, w->work);
-        }
-        if (w->outRef != nullptr) {
-            napi_delete_reference(env, w->outRef);
-        }
-        delete w;
-    }
-    return promise;
+    return QueueAffine(env, w, outBuf);
 }
 
 // ── 同步：NV21 → RGBA（预览帧）─────────────────────────────
@@ -295,6 +365,37 @@ napi_value Nv21ToRgbaInto(napi_env env, napi_callback_info info)
     napi_value undefined = nullptr;
     napi_get_undefined(env, &undefined);
     return undefined;
+}
+
+napi_value MenuRim(napi_env env, napi_callback_info info)
+{
+    size_t argc = 6;
+    napi_value args[6], value = nullptr;
+    void *src = nullptr, *dst = nullptr;
+    size_t srcLen = 0, dstLen = 0;
+    int32_t w = 0, h = 0, stride = 0;
+    FilmNegativeProcessor::RimGeometry a{};
+    auto number = [&](const char* key, float& out) {
+        double x = 0;
+        if (napi_get_named_property(env, args[5], key, &value) != napi_ok || !GetDouble(env, value, &x)) return false;
+        out = static_cast<float>(x);
+        return std::isfinite(out);
+    };
+    auto integer = [&](const char* key, int& out) {
+        return napi_get_named_property(env, args[5], key, &value) == napi_ok && GetInt32(env, value, &out);
+    };
+    const bool ok = napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && argc == 6 &&
+        GetArrayBuffer(env, args[0], &src, &srcLen) && GetArrayBuffer(env, args[1], &dst, &dstLen) &&
+        GetInt32(env, args[2], &w) && GetInt32(env, args[3], &h) && GetInt32(env, args[4], &stride) &&
+        number("left", a.left) && number("top", a.top) && number("width", a.width) && number("height", a.height) &&
+        number("guideW", a.guideW) && number("guideH", a.guideH) && integer("rotation", a.rotation) &&
+        integer("menuW", a.menuW) && integer("menuH", a.menuH) &&
+        napi_get_named_property(env, args[5], "grid", &value) == napi_ok &&
+        napi_get_value_bool(env, value, &a.grid) == napi_ok &&
+        FilmNegativeProcessor::MenuRim(static_cast<const uint8_t*>(src), srcLen, static_cast<uint8_t*>(dst), dstLen,
+                                       w, h, stride, a);
+    napi_get_boolean(env, ok, &value);
+    return value;
 }
 
 // ── 异步任务：直方图统计（色阶百分位）────────────────────────
@@ -472,10 +573,12 @@ static napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         {"applyAffine", nullptr, ApplyAffine, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"tryApplyPixelMap", nullptr, TryApplyPixelMap, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"buildHistogram", nullptr, BuildHistogram, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sampleInverted", nullptr, SampleInverted, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"nv21ToRgba", nullptr, Nv21ToRgba, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"nv21ToRgbaInto", nullptr, Nv21ToRgbaInto, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"menuRim", nullptr, MenuRim, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;

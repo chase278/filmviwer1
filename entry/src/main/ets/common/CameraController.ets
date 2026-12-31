@@ -90,6 +90,8 @@ export class CameraController {
   private sessionToken: number = 0;
   ambientEnabled: boolean = false;
   onAmbient: (pm: image.PixelMap) => void = () => {};
+  // Optional synchronous consumer for the open viewfinder menu only.
+  onRimFrame: ((src: ArrayBuffer, w: number, h: number, stride: number) => void) | null = null;
   private tintBuffer: ArrayBuffer = new ArrayBuffer(120 * 90 * 4);
   private ambientTime: number = 0;
   private frameBusy: boolean = false;
@@ -104,6 +106,7 @@ export class CameraController {
 
   prevW: number = 1440;
   prevH: number = 1080;
+  photoPixels: number = 0;
   /** 滤镜通道的实际分辨率（比取景器小，用于降像素换帧率） */
   filterW: number = 960;
   filterH: number = 720;
@@ -184,6 +187,7 @@ export class CameraController {
         p.format === camera.CameraFormat.CAMERA_FORMAT_JPEG);
       const pp: camera.Profile = pickProfile(preview, PREVIEW_MAX_PX, PREVIEW_MAX_PX);
       const fp: camera.Profile = pickProfile(photos, PHOTO_TARGET_PX, 64_000_000);
+      this.photoPixels = fp.size.width * fp.size.height;
       const fpp: camera.Profile = pickProfile(preview, FILTER_PREVIEW_PX, PREVIEW_MAX_PX);
       this.prevW = pp.size.width;
       this.prevH = pp.size.height;
@@ -321,6 +325,7 @@ export class CameraController {
           pixelFormat: image.PixelMapFormat.RGBA_8888, editable: false
         });
         this.onAmbient(tint);
+        if (this.onRimFrame) this.onRimFrame(comp.byteBuffer, w, h, stride);
       }
       if (!this.filterEnabled && !this.sampleRequested) return;
       const pm: image.PixelMap = isJpeg
@@ -532,6 +537,7 @@ export class CameraController {
     this.sampleRequested = false;
     this.filterEnabled = false;
     this.ambientEnabled = false;
+    this.onRimFrame = null;
     if (this.imgRcv !== null) {
       try {
         this.imgRcv.off('imageArrival');

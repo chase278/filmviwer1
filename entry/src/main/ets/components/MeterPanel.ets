@@ -1,5 +1,8 @@
 import { curves } from '@kit.ArkUI';
 import { GlassKey } from './GlassControls';
+import { GlassSelector } from './GlassSelector';
+import { GlassReflection } from './GlassLight';
+import { KEY_GLASS } from '../common/ThemeStore';
 import { Palette } from '../common/DesignTokens';
 import { RulerHaptics } from '../common/RulerHaptics';
 import { CORRECTIONS, FOCALS, GATES, SPEEDS, STOPS, TIMES, nearest, recommend, rulerPosition, signedStop, timeLabel } from '../common/Meter';
@@ -17,10 +20,13 @@ export class MeterSetup {
 }
 
 const GATE_IDS: number[] = GATES.map((_g, i: number) => i);
+const GATE_NAMES: string[] = GATES.map(g => g.label);
+const GATE_LABELS: string[] = GATE_NAMES.map((name: string, i: number) => i === 0 ? name : name.slice(6));
 const FIELDS: number[] = [0, 1, 2, 3, 4];
 
 @Component
 export struct MeterPanel {
+  @StorageLink(KEY_GLASS) glass: boolean = false;
   @ObjectLink setup: MeterSetup;
   @Prop reading: number | null = null;
   @Prop locked: boolean = false;
@@ -36,7 +42,7 @@ export struct MeterPanel {
   private readonly haptics: RulerHaptics = new RulerHaptics();
   measure: () => void = () => {};
   toggle: () => void = () => {};
-  reframe: () => void = () => {};
+  reframe: (lens: boolean) => void = () => {};
 
   aboutToAppear(): void {
     this.focusField(1);
@@ -173,7 +179,7 @@ export struct MeterPanel {
       else this.setup.seconds = value;
     }
     if (this.field === 4) this.setup.correction = value;
-    if (this.field < 2) this.reframe();
+    if (this.field < 2) this.reframe(this.field === 1);
   }
 
   private priority(): void {
@@ -213,6 +219,9 @@ export struct MeterPanel {
   @Builder
   ruler() {
     Stack() {
+      if (this.glass) {
+        GlassReflection({ corner: 16, rimOpacity: 0.42 })
+      }
       // A single translated strip keeps the scale under the fixed centre needle.
       Stack() {
         ForEach(this.choices(), (v: number, i: number) => {
@@ -263,38 +272,18 @@ export struct MeterPanel {
           keyHeight: 44, textSize: 15, primary: true, available: !this.busy && !this.dragging, action: () => this.measure() }).width(66)
       }.width('100%').height(56).padding({ left: 6 })
       Divider().color(Palette.CHIP_BORDER).margin({ top: 6, bottom: 6 })
-      Row({ space: 2 }) {
-        ForEach(FIELDS, (i: number) => {
-          Button({ type: ButtonType.Normal }) {
-            Column({ space: 3 }) {
-              Text(this.title(i)).fontSize(11).minFontSize(9).maxFontSize(11).maxLines(1)
-                .fontColor(this.field === i ? Palette.ACCENT : Palette.TEXT2)
-              Text(this.label(i)).fontSize(15).minFontSize(10).maxFontSize(15)
-                .maxLines(1).fontWeight(FontWeight.Medium)
-                .fontColor(this.field === i ? Palette.ACCENT : Palette.TEXT1)
-            }
-          }.height(52).borderRadius(15).layoutWeight(1).padding(1)
-          .backgroundColor(this.field === i ? Palette.ACCENT_SOFT : Color.Transparent)
-          .onClick(() => this.focusField(i))
-        }, (i: number) => String(i))
-      }.width('100%')
+      GlassSelector({ labels: FIELDS.map((i: number) => this.title(i)), values: FIELDS.map((i: number) => this.label(i)),
+        selected: this.field, change: (i: number) => this.focusField(i) }).enabled(!this.dragging)
       if (this.field === 0) {
-        Row({ space: 3 }) {
-          ForEach(GATE_IDS, (v: number) => {
-            Button(this.valueText(0, v, false)).height(38).fontSize(13).padding(0).layoutWeight(1)
-              .backgroundColor(v === this.setup.gate ? Palette.ACCENT : Palette.CHIP_BG)
-              .fontColor(v === this.setup.gate ? Palette.ON : Palette.TEXT1)
-              .accessibilityText(GATES[v].label)
-              .enabled(!this.busy).onClick(() => this.select(v))
-          })
-        }.width('100%').height(56)
+        GlassSelector({ labels: GATE_LABELS, hints: GATE_NAMES, selected: this.setup.gate,
+          change: (v: number) => this.select(v) }).enabled(!this.busy).margin({ top: 5, bottom: 5 })
       } else {
         this.ruler()
       }
       Row({ space: 8 }) {
-        Button(this.setup.aperturePriority ? '光圈优先 ⇄' : '快门优先 ⇄').fontSize(12).height(38)
-          .padding({ left: 10, right: 10 }).backgroundColor(Palette.ACCENT_SOFT).fontColor(Palette.ACCENT)
-          .accessibilityText('切换光圈优先或快门优先').onClick(() => this.priority())
+        GlassKey({ label: this.setup.aperturePriority ? '光圈优先 ⇄' : '快门优先 ⇄', textSize: 12,
+          keyHeight: 38, accent: true, hint: this.setup.aperturePriority ? '光圈优先，切换到快门优先' : '快门优先，切换到光圈优先',
+          action: () => this.priority() }).width(90)
         Text(this.tip()).layoutWeight(1).fontSize(11).fontColor(Palette.TEXT2).maxLines(2)
       }.width('100%').height(42)
     }

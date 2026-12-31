@@ -15,8 +15,13 @@ node --experimental-strip-types "$tmp/filter.mjs"
 cp entry/src/main/ets/common/Zoom.ets "$tmp/zoom.mjs.ts"
 cp tests/zoom.mjs "$tmp/"
 node --experimental-strip-types "$tmp/zoom.mjs"
+cp entry/src/main/ets/common/Framing.ets "$tmp/framing.mjs.ts"
+cp tests/framing.mjs "$tmp/"
+node --experimental-strip-types "$tmp/framing.mjs"
 cp entry/src/main/ets/common/Meter.ets "$tmp/meter.mjs.ts"
 cp tests/meter.mjs "$tmp/"
 node --experimental-strip-types "$tmp/meter.mjs"
 node --experimental-strip-types tests/meter-reader.mjs
 node --experimental-strip-types tests/ruler-haptics.mjs
+node --experimental-strip-types tests/glass-light.mjs
+node --experimental-strip-types tests/image-service.mjs

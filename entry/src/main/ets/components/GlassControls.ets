@@ -1,33 +1,43 @@
 import { curves } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { hdsEffect } from '@kit.UIDesignKit';
 import { Palette } from '../common/DesignTokens';
 import { KEY_GLASS } from '../common/ThemeStore';
 import { ZoomPreset, railIndex } from '../common/Zoom';
+import { GlassReflection } from './GlassLight';
+
+export function lightPosition(point: number, size: number): number {
+  return Math.max(8, Math.min(92, Math.round(100 * point / Math.max(1, size))));
+}
 
 // Light coming from the top left, with a softer secondary reflection along the lower rim.
 // All buttons share the dock's backdrop. No per-button offscreen blur or camera readback.
 @Component
-struct LensSurface {
+export struct LensSurface {
+  @Prop rounding: number = 50;
   @Prop accent: boolean = false;
   @Prop primary: boolean = false;
   @Prop pressed: boolean = false;
   @Prop highlight: number = 35;
+  @Prop heightPct: number = 30;
 
   build() {
     Stack() {
-      Row().width('100%').height('100%').borderRadius(50)
+      Row().width('100%').height('100%').borderRadius(this.rounding)
         .backgroundColor(this.primary ? Palette.KEY_PRIMARY : (this.accent ? Palette.KEY_TINT : Palette.KEY_BASE))
         .linearGradient({ angle: 166, colors: [[Palette.KEY_SHINE, 0], ['#06FFFFFF', 0.38],
           ['#061A222F', 0.62], ['#08FFFFFF', 0.78], [Palette.KEY_SHINE, 1]] })
-      Row().width('100%').height('100%').borderRadius(50)
-        .radialGradient({ center: [String(this.highlight) + '%', this.pressed ? '24%' : '0%'], radius: '78%',
-          colors: [[this.pressed ? '#A8FFFFFF' : '#44FFFFFF', 0], ['#00FFFFFF', 1]] })
-      Row().width('100%').height('100%').borderRadius(50)
+      Row().width('100%').height('100%').borderRadius(this.rounding)
+        .radialGradient({ center: [String(this.highlight) + '%', this.pressed ? String(this.heightPct) + '%' : '0%'],
+          radius: 34,
+          colors: [[this.pressed ? '#68FFFFFF' : '#38FFFFFF', 0], ['#00FFFFFF', 1]] })
+      Row().width('100%').height('100%').borderRadius(this.rounding)
         .border({ width: { top: 1.1, bottom: 0.8, left: 0.9, right: 0.9 },
           color: { top: Palette.RIM, left: Palette.KEY_SHINE, bottom: Palette.KEY_EDGE, right: Palette.KEY_EDGE } })
-      Row().width('100%').height('100%').borderRadius(50)
+      Row().width('100%').height('100%').borderRadius(this.rounding)
         .border({ width: { bottom: 0.9, right: 0.8 }, color: { bottom: Palette.KEY_SHINE, right: Palette.KEY_SHINE } })
         .scale({ x: 0.968, y: 0.91 })
-    }.width('100%').height('100%').borderRadius(50).clip(true)
+    }.width('100%').height('100%').borderRadius(this.rounding).clip(true)
     .hitTestBehavior(HitTestMode.None)
   }
 }
@@ -35,6 +45,8 @@ struct LensSurface {
 @Component
 export struct GlassKey {
   @StorageLink(KEY_GLASS) glass: boolean = false;
+  @Prop isToolbarKey: boolean = false;
+  @Prop back: boolean = false;
   @Prop label: string = '';
   @Prop accent: boolean = false;
   @Prop primary: boolean = false;
@@ -45,13 +57,15 @@ export struct GlassKey {
   action: () => void = () => {};
   @State private held: boolean = false;
   @State private shine: number = 34;
+  @State private shineY: number = 30;
   private extent: number = 48;
 
   private touch(e: TouchEvent): void {
     if (!this.glass || !this.available) return;
     const down = e.type === TouchType.Down || e.type === TouchType.Move;
     if (down && e.touches.length) {
-      this.shine = Math.max(8, Math.min(92, Math.round(100 * e.touches[0].x / this.extent)));
+      this.shine = lightPosition(e.touches[0].x, this.extent);
+      this.shineY = lightPosition(e.touches[0].y, this.keyHeight);
     }
     if (this.held === down) return;
     this.getUIContext().animateTo({ curve: curves.springMotion(down ? 0.18 : 0.32, down ? 0.86 : 0.58) }, () => {
@@ -64,11 +78,30 @@ export struct GlassKey {
     Button({ type: ButtonType.Capsule, stateEffect: !this.glass }) {
       Stack() {
         if (this.glass) {
-          LensSurface({ accent: this.accent, primary: this.primary, pressed: this.held, highlight: this.shine })
+          LensSurface({ accent: this.accent, primary: this.primary, pressed: this.held, highlight: this.shine,
+            heightPct: this.shineY })
+          // HDS sources are fixed at the initial centre. Keep them off scrolling
+          // controls and place the receiving surface above the painted border.
+          if (this.isToolbarKey && deviceInfo.distributionOSApiVersion >= 60000 &&
+            canIUse('SystemCapability.UIDesign.HDSComponent.Core')) {
+            GlassReflection({ rimOpacity: 0 })
+            Row().width('100%').height('100%').borderRadius(50).hitTestBehavior(HitTestMode.None)
+              .visualEffect(new hdsEffect.HdsEffectBuilder().pointLight({
+                sourceType: this.held ? hdsEffect.PointLightSourceType.SOFT : hdsEffect.PointLightSourceType.NONE,
+                illuminatedType: hdsEffect.PointLightIlluminatedType.DEFAULT_FEATHERING_BORDER
+              }).buildEffect())
+          } else {
+            GlassReflection()
+          }
         }
-        Text(this.label).fontSize(this.textSize).fontWeight(FontWeight.Medium)
-          .fontColor(this.primary ? (this.glass ? '#361B06' : Palette.ON) : (this.accent ? Palette.ACCENT : Palette.TEXT1))
-          .maxLines(1).minFontSize(10).maxFontSize(this.textSize).padding({ left: 4, right: 4 })
+        Row() {
+          if (this.back) {
+            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(15).fontWeight(FontWeight.Medium).fontColor([Palette.TEXT1])
+          }
+          Text(this.label).fontSize(this.textSize).fontWeight(FontWeight.Medium)
+            .fontColor(this.primary ? (this.glass ? '#361B06' : Palette.ON) : (this.accent ? Palette.ACCENT : Palette.TEXT1))
+            .maxLines(1).minFontSize(10).maxFontSize(this.textSize).padding({ left: 4, right: 4 })
+        }
       }.width('100%').height('100%')
     }.width('100%').height(this.keyHeight).padding(0)
     .backgroundColor(this.glass ? Color.Transparent :
@@ -78,6 +111,30 @@ export struct GlassKey {
     .accessibilityText(this.hint.length ? this.hint : this.label)
     .enabled(this.available).onAreaChange((_a: Area, now: Area) => { this.extent = Math.max(1, Number(now.width)); })
     .onTouch((e: TouchEvent) => this.touch(e)).onClick(() => this.action())
+  }
+}
+
+// A white shutter in both themes. Only its size responds to a press.
+@Component
+export struct ShutterKey {
+  @Prop capturing: boolean = false;
+  @Prop available: boolean = true;
+  action: () => void = () => {};
+  @State private held: boolean = false;
+
+  build() {
+    Button({ type: ButtonType.Circle, stateEffect: false }) {
+      Row().width(56).height(56).borderRadius(28).backgroundColor(Color.White)
+        .scale({ x: this.capturing ? 0.82 : (this.held ? 0.90 : 1),
+          y: this.capturing ? 0.82 : (this.held ? 0.90 : 1) })
+        .animation({ curve: curves.springMotion(0.25, 0.86) })
+    }.width(70).height(70).padding(0).backgroundColor('#25171C21')
+      .border({ width: 3, color: Color.White, radius: 35 })
+      .accessibilityText('拍照并保存到相册').enabled(this.available && !this.capturing)
+      .onTouch((event: TouchEvent) => {
+        event.stopPropagation();
+        this.held = event.type === TouchType.Down || event.type === TouchType.Move;
+      }).onClick(() => this.action())
   }
 }
 
@@ -93,6 +150,8 @@ export struct LensRail {
   @State private travel: number = 0;
   @State private elongation: number = 0;
   @State private dragging: boolean = false;
+  @State private shine: number = 30;
+  @State private shineY: number = 30;
   private startAt: number = 0;
   private downX: number = 0;
   private downY: number = 0;
@@ -174,6 +233,10 @@ export struct LensRail {
       this.dragging = true;
     }
     this.scrub(dx);
+    if (this.glass) {
+      this.shine = lightPosition(e.touches[0].x - this.travel - 5, this.cell - 2);
+      this.shineY = lightPosition(e.touches[0].y, 44);
+    }
   }
 
   private scrub(dx: number): void {
@@ -202,7 +265,8 @@ export struct LensRail {
           .border({ width: 0.6, color: Palette.CHIP_BORDER })
         Stack() {
           if (this.glass) {
-            LensSurface({ accent: true, pressed: this.dragging, highlight: this.dragging ? 52 : 30 })
+            LensSurface({ accent: true, pressed: this.dragging, highlight: this.dragging ? this.shine : 30,
+              heightPct: this.shineY })
           }
         }.width(this.cell - 2).height(38).borderRadius(22)
           .backgroundColor(this.glass ? Palette.KEY_BASE : Palette.SOLID)
@@ -211,6 +275,9 @@ export struct LensRail {
             y: this.dragging ? 1.07 : 1 - 0.10 * this.elongation })
           .translate({ x: this.travel + 5 })
           .hitTestBehavior(HitTestMode.None)
+        if (this.glass) {
+          GlassReflection().height(42)
+        }
         Row() {
           ForEach(this.steps, (preset: ZoomPreset, i: number) => {
             Button(preset.label, { stateEffect: false }).width(this.cell).height(44).padding(0)

@@ -11,8 +11,19 @@ public:
     static constexpr size_t ambientWidth = gridWidth * 5, ambientHeight = gridHeight * 5;
     static void AmbientNv21(const uint8_t* src, uint8_t* dst, int width, int height, int stride, int cStride);
 
+    struct RimGeometry {
+        float left, top, width, height, guideW, guideH; // viewfinder coordinates in vp
+        int rotation, menuW, menuH;
+        bool grid;
+    };
+    // Straight-alpha RGBA. Only the curved rim samples the NV21 preview.
+    static bool MenuRim(const uint8_t* src, size_t srcLen, uint8_t* dst, size_t dstLen,
+                        int width, int height, int stride, const RimGeometry& area);
+
     // ArkUI 4×5 matrix with normalized offsets. RGB rows only, alpha is preserved.
     static void ApplyMatrix(const uint8_t* src, uint8_t* dst, size_t count, const float* m);
+    // Row stride is in bytes. Do not overwrite padding in a decoder-owned image.
+    static bool ApplyRows(uint8_t* pixels, size_t width, size_t height, size_t stride, const float* m);
 
     /**
      * 对 RGBA8888 缓冲区施加逐通道仿射变换：out = a * in + b。

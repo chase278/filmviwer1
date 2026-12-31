@@ -4,6 +4,15 @@ export interface ZoomPreset {
   mm: number;
 }
 
+// Only a successfully changed preset has a meaningful lens label. Never
+// estimate focal length for digital stops without CameraKit metadata.
+export function lensCaption(presets: ZoomPreset[], previous: number, requested: number, applied: number): string {
+  if (Math.abs(previous - applied) < 0.004 || Math.abs(requested - applied) >= 0.004) return '';
+  const stop = presets.find((p: ZoomPreset) => Math.abs(p.ratio - applied) < 0.005);
+  if (!stop) return '';
+  return stop.label + (stop.mm > 0 ? '  ·  ' + Math.round(stop.mm) + ' mm' : '');
+}
+
 export function zoomLabel(ratio: number, minimum: number): string {
   if (minimum < 1 && Math.abs(ratio - minimum) < 0.005) {
     return (Math.round((minimum + 0.000001) * 10) / 10).toFixed(1) + '×';

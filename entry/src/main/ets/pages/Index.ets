@@ -1,9 +1,13 @@
-import { GlassKey, LensRail } from '../components/GlassControls';
+import { SettingsPanel, SettingsScreen } from '../components/SettingsPanel';
+import { FramePicker } from '../components/FramePicker';
+import { previewRatio } from '../common/Framing';
+import { GlassKey, LensRail, ShutterKey } from '../components/GlassControls';
+import { GlassPoint } from '../components/GlassLight';
 import { MeterReader } from '../common/MeterReader';
 import { FramePlan, GATES, planFrame } from '../common/Meter';
 import { MeterPanel, MeterSetup } from '../components/MeterPanel';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { makePresets, ZoomPreset, zoomLabel } from '../common/Zoom';
+import { lensCaption, makePresets, ZoomPreset } from '../common/Zoom';
 import { image } from '@kit.ImageKit';
 import {
   abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult
@@ -19,7 +23,7 @@ import { GlassDock, FilmMark } from '../components/GlassPanel';
 import {
   Palette, ThemeMode
 } from '../common/DesignTokens';
-import { KEY_GLASS, KEY_COLOR_MODE, KEY_THEME_MODE, ThemeStore } from '../common/ThemeStore';
+import { KEY_GLASS, KEY_FAST_SAVE, KEY_COLOR_MODE, KEY_THEME_MODE } from '../common/ThemeStore';
 
 const TAG: string = 'FilmViewer';
 const DOMAIN: number = 0x0000;
@@ -30,7 +34,9 @@ const VIEW_MARGIN: number = 6;
 @Entry
 @Component
 struct Index {
+  @Provide('glassPoint') private light: GlassPoint = new GlassPoint();
   @StorageLink(KEY_GLASS) glass: boolean = false;
+  @StorageLink(KEY_FAST_SAVE) fastSave: boolean = false;
   @State meter: boolean = false;
   @State changing: boolean = false;
   @State setup: MeterSetup = new MeterSetup();
@@ -40,6 +46,8 @@ struct Index {
   @State meterNote: string = '';
   @State baseMM: number = 0;
   @State styleName: string = '';
+  @State private lensNotice: string = '';
+  private lensTimer: number = -1;
   @State ambient: image.PixelMap | null = null;
   private tintQueue: image.PixelMap[] = [];
   private editingColor: boolean = false;
@@ -62,18 +70,20 @@ struct Index {
   private sampleTimer: number = -1;
   private photoTimer: number = -1;
   private shotMatrix: number[] | null = null;
+  private shotFastPixels: number = 0;
   private resumeCamera: boolean = false;
   @State wide: boolean = false;
   @State colors: ColorSettings = new ColorSettings();
   @State guide: number = 0;
   @State guideChoice: number = 0;
+  @State nativeRatio: string = '4:3';
   private zoomTimer: number = -1;
   private zoomReadback: number = -1;
   private queuedRatio: number = 1;
   @State delay: boolean = false;
   @State countdown: number = 0;
   @State pending: number = 0;
-  private saving: Promise<void> = Promise.resolve();
+  private saveIssue: string = '';
   private delayTimer: number = -1;
   private shotStart: number = 0;
   private pinchStart: number = 1;
@@ -101,6 +111,12 @@ struct Index {
   @State tuning: boolean = false;
   /** 二级设置界面是否打开 */
   @State showSettings: boolean = false;
+  @State settingsScreen: SettingsScreen = SettingsScreen.Main;
+  // Continuous stack depth: camera 0, settings 1, help/about 2.
+  @State private pageDepth: number = 0;
+  @State private pageWidth: number = 360;
+  private sliding: boolean = false;
+  private edgeDrag: boolean = false;
   /** 主题档位：0 跟随系统 / 1 浅色 / 2 深色（与 AppStorage 双向同步） */
   @StorageLink(KEY_THEME_MODE) @Watch('onThemeChanged') themeMode: number = 0;
   /** 系统推送的实际深浅色（仅「跟随系统」时有效） */
@@ -179,6 +195,8 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.light = new GlassPoint();
+    this.endBack(0, true);
     this.resumeCamera = this.started;
     this.teardown();
   }
@@ -191,6 +209,7 @@ struct Index {
   }
 
   private teardown(): void {
+    this.hideLensNotice();
     this.epoch++;
     this.changing = false;
     this.clearMeter();
@@ -351,7 +370,7 @@ struct Index {
       this.zoomMin, this.zoomMax, this.viewW, this.viewH, includeReadback ? this.zoomValue : 0);
   }
 
-  private reframe(): void {
+  private reframe(notify: boolean = false): void {
     if (this.cam === null || this.reader === null || !this.meter || this.measuring) return;
     this.clearMeter();
     this.reader.reframe();
@@ -361,6 +380,12 @@ struct Index {
     if (Math.abs(this.applyZoom(requested, false) - requested) >= 0.004) {
       this.meterNote = '当前镜头无法切换倍率，已按实际视角取景';
     }
+    const plan = this.framePlan();
+    if (plan.limited && !this.meterNote) this.meterNote = '超出最广视角，取景范围比胶片画幅小';
+    if (notify) {
+      this.showLensNotice('等效约 ' + Math.round(plan.equivalent) + ' mm' +
+        (this.baseMM > 0 ? '' : '  ·  视角估算'));
+    } else this.hideLensNotice();
   }
 
   private async switchMode(toMeter: boolean): Promise<void> {
@@ -374,6 +399,7 @@ struct Index {
     this.zoomTimer = -1;
     this.changing = true;
     this.tuning = false;
+    this.hideLensNotice();
     if (toMeter) this.filmZoom = this.zoomValue;
     this.clearMeter();
     this.reader = toMeter ? this.makeReader() : null;
@@ -432,6 +458,7 @@ struct Index {
       hilog.warn(DOMAIN, TAG, 'display rotation unavailable');
     }
     const size: number[] = this.cam.previewDisplaySize(rot);
+    this.nativeRatio = previewRatio(size[0], size[1]);
     this.viewRot = this.cam.previewRotation(rot);
     const ratio: number = size[0] / Math.max(1, size[1]);
     const availW: number = Math.max(1, this.stageW - VIEW_MARGIN * 2);
@@ -451,9 +478,31 @@ struct Index {
   }
 
   // ── 镜头与变焦 ──────────────────────────────────────────
-  private zoomCaption(): string {
-    const active = this.presets.find((p: ZoomPreset) => Math.abs(p.ratio - this.zoomValue) < 0.005);
-    return zoomLabel(this.zoomValue, this.zoomMin) + (active && active.mm > 0 ? '  ·  ' + Math.round(active.mm) + ' mm' : '');
+  private hideLensNotice(): void {
+    clearTimeout(this.lensTimer);
+    this.lensTimer = -1;
+    this.lensNotice = '';
+  }
+
+  private showLensNotice(caption: string): void {
+    clearTimeout(this.lensTimer);
+    this.getUIContext().animateTo({ duration: 110, curve: Curve.EaseOut }, () => { this.lensNotice = caption; });
+    this.lensTimer = setTimeout(() => {
+      this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => this.hideLensNotice());
+    }, 1200);
+  }
+
+  // User-selected focal stops only. Neither a pinch nor the asynchronous
+  // CameraKit readback should restart the notice.
+  private selectLens(ratio: number): number {
+    const previous = this.zoomValue;
+    const applied = this.applyZoom(ratio);
+    const label = lensCaption(this.presets, previous, ratio, applied);
+    if (label) {
+      const mode = this.isNeg ? (this.colors.isMono() ? '黑白' : '转正') : '原片';
+      this.showLensNotice(mode + '   ' + label);
+    }
+    return applied;
   }
 
   private applyZoom(ratio: number, smooth: boolean = true): number {
@@ -537,14 +586,68 @@ struct Index {
     this.tintQueue = [];
   }
 
-  private settings(open: boolean): void {
-    this.showSettings = open;
-    if (open) this.clearTint();
-    if (!open) this.setGuide(this.guideChoice);
-    if (this.cam !== null) {
-      this.cam.filterEnabled = this.isNeg && !open && !this.meter;
-      this.cam.ambientEnabled = this.glass && !open;
+  private openSettings(screen: SettingsScreen): void {
+    if (this.sliding || this.edgeDrag) return;
+    this.hideLensNotice();
+    if (screen === SettingsScreen.Main) {
+      if (this.showSettings) return;
+      this.showSettings = true;
+      // Keep the last tiny color texture to avoid a flash in the departing viewfinder.
+      if (this.cam !== null) {
+        this.cam.filterEnabled = false;
+        this.cam.ambientEnabled = false;
+      }
+    } else if (!this.showSettings || this.settingsScreen !== SettingsScreen.Main) {
+      return;
     }
+    this.settingsScreen = screen;
+    this.slideTo(this.stackDepth());
+  }
+
+  private stackDepth(): number {
+    return this.settingsScreen === SettingsScreen.Main ? 1 : 2;
+  }
+
+  private popSettings(): void {
+    if (this.showSettings && !this.sliding && !this.edgeDrag) this.slideTo(this.stackDepth() - 1);
+  }
+
+  private slideTo(target: number): void {
+    this.sliding = true;
+    const distance = Math.abs(target - this.pageDepth);
+    if (target === 0 && this.guideChoice !== this.guide) this.setGuide(this.guideChoice);
+    // Keep both pages and their scroll positions alive until the outgoing page
+    // is fully off-screen. One progress value drives the headers, dimming and content.
+    this.getUIContext().animateTo({
+      duration: Math.round(135 + 205 * distance),
+      curve: curves.cubicBezierCurve(0.24, 0.78, 0.24, 1),
+      onFinish: () => {
+        this.sliding = false;
+        if (target < 2) this.settingsScreen = SettingsScreen.Main;
+        if (target !== 0) return;
+        this.showSettings = false;
+        if (!this.glass) this.clearTint();
+        if (this.cam !== null) {
+          this.cam.filterEnabled = this.isNeg && !this.meter;
+          this.cam.ambientEnabled = this.glass;
+        }
+      }
+    }, () => { this.pageDepth = target; });
+  }
+
+  private dragBack(dx: number): void {
+    if (this.edgeDrag) {
+      this.pageDepth = this.stackDepth() - Math.max(0, Math.min(1, dx / this.pageWidth));
+    }
+  }
+
+  private endBack(velocity: number, cancel: boolean): void {
+    if (!this.edgeDrag) return;
+    this.edgeDrag = false;
+    const depth = this.stackDepth();
+    const progress = depth - this.pageDepth;
+    const pop = !cancel && velocity > -450 && (progress > 0.38 || (progress > 0.06 && velocity > 650));
+    this.slideTo(pop ? depth - 1 : depth);
   }
 
   onBackPress(): boolean {
@@ -554,7 +657,7 @@ struct Index {
       return true;
     }
     if (this.showSettings) {
-      this.settings(false);
+      this.popSettings();
       return true;
     }
     if (this.tuning) {
@@ -611,6 +714,7 @@ struct Index {
 
   private setNegative(enabled: boolean): void {
     if (!this.hasWb || this.cam === null) return;
+    this.hideLensNotice();
     this.isNeg = enabled;
     this.cam.filterEnabled = enabled && !this.showSettings;
     if (!enabled) {
@@ -660,6 +764,7 @@ struct Index {
     }
     this.shotStart = Date.now();
     this.shotMatrix = this.isNeg ? buildFilterMatrix(this.params) : null;
+    this.shotFastPixels = this.fastSave ? this.cam.photoPixels : 0;
     this.status = '正在拍摄…';
     this.photoTimer = setTimeout(() => {
       // This output has no request ID. Retire it so a late asset cannot fulfill a retry.
@@ -669,7 +774,7 @@ struct Index {
     this.cam.capture();
   }
 
-  private onPhotoReady(asset: photoAccessHelper.PhotoAsset): void {
+  private async onPhotoReady(asset: photoAccessHelper.PhotoAsset): Promise<void> {
     if (this.imgSvc === null || this.photoTimer === -1) return;
     clearTimeout(this.photoTimer);
     this.photoTimer = -1;
@@ -678,41 +783,45 @@ struct Index {
     const matrix: number[] | null = this.shotMatrix;
     const start: number = this.shotStart;
     const ready: number = Date.now();
+    if (this.pending === 0) this.saveIssue = '';
     this.pending++;
     this.capturing = false;
-    this.status = '正在保存…';
-    // Serialize large decodes, allowing another shutter event while the first shot saves.
-    this.saving = this.saving.then(async () => {
-      try {
-        const ok = await service.saveShot(asset, matrix);
-        hilog.info(DOMAIN, TAG, 'saved filter=%{public}d capture=%{public}d total=%{public}d ms',
-          matrix === null ? 0 : 1, ready - start, Date.now() - start);
-        if (id === this.epoch && !this.capturing) {
-          this.status = !ok ? '转正失败，已保留原片' : (this.pending > 1 ? '正在保存…' : '已保存到相册');
-        }
-      } catch (e) {
-        const error = e as BusinessError;
-        hilog.error(DOMAIN, TAG, 'gallery save failed %{public}d', error.code);
-        if (id === this.epoch) this.status = '保存失败，请检查相册授权和存储空间';
-      } finally {
-        this.pending--;
+    this.status = this.pending > 1 ? '正在保存 2 张照片…' : '保存中，可继续拍摄';
+    try {
+      const ok = await service.saveShot(asset, matrix, this.shotFastPixels);
+      hilog.info(DOMAIN, TAG, 'saved filter=%{public}d capture=%{public}d total=%{public}d ms',
+        matrix === null ? 0 : 1, ready - start, Date.now() - start);
+      if (id === this.epoch && !ok && !this.saveIssue) this.saveIssue = '转正失败，已保留原片';
+    } catch (e) {
+      const error = e as BusinessError;
+      hilog.error(DOMAIN, TAG, 'gallery save failed %{public}d', error.code);
+      if (id === this.epoch) this.saveIssue = '保存失败，请检查相册授权和存储空间';
+    } finally {
+      this.pending--;
+      if (id === this.epoch && !this.capturing) {
+        this.status = this.saveIssue || (this.pending > 0 ? '保存中，可继续拍摄' : '已保存到相册');
       }
-    });
+    }
   }
 
   @Builder
   welcome() {
     Scroll() {
       Column() {
-        FilmMark()
+        FilmMark({ illuminated: this.glass })
         Text('FilmViewer').fontSize(38).fontWeight(FontWeight.Bold).letterSpacing(-1)
           .fontColor('#FFF9F0').margin({ top: 30 })
         Text('胶片取景器').fontSize(16).fontColor('#E5D8C8').letterSpacing(4)
           .margin({ top: 6, bottom: 44 })
-        Button(this.starting ? '正在启动…' : '开启相机')
-          .width(208).height(54).fontSize(17).fontWeight(FontWeight.Medium)
-          .backgroundColor('#FFC07C').fontColor('#311B06').enabled(!this.starting)
-          .onClick(() => this.doStart())
+        if (this.glass) {
+          GlassKey({ label: this.starting ? '正在启动…' : '开启相机', primary: true, available: !this.starting,
+            textSize: 17, keyHeight: 54, action: () => this.doStart() }).width(208)
+        } else {
+          Button(this.starting ? '正在启动…' : '开启相机')
+            .width(208).height(54).fontSize(17).fontWeight(FontWeight.Medium)
+            .backgroundColor('#FFC07C').fontColor('#311B06').enabled(!this.starting)
+            .onClick(() => this.doStart())
+        }
         Text(this.status).fontSize(13).fontColor('#CCD0D2').textAlign(TextAlign.Center)
           .margin({ top: 16 })
       }.width('100%').padding({ top: 36, bottom: 36, left: 20, right: 20 })
@@ -731,14 +840,15 @@ struct Index {
         Text(this.meter ? this.exposureLabel() : this.status).fontSize(12).fontColor(Palette.TEXT2).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      GlassKey({ label: this.meter ? '翻拍' : '测光', accent: true,
+      GlassKey({ label: this.meter ? '翻拍' : '测光', accent: true, isToolbarKey: true,
         available: !this.sampling && !this.capturing && this.pending === 0,
         action: () => this.switchMode(!this.meter) }).width(50)
-      GlassKey({ label: '网格', accent: this.grid, action: () => { this.grid = !this.grid; } }).width(50)
+      GlassKey({ label: '网格', isToolbarKey: true, accent: this.grid, action: () => { this.grid = !this.grid; } }).width(50)
       if (!this.meter) {
-        GlassKey({ label: '设置', action: () => this.settings(true) }).width(50)
+        GlassKey({ label: '设置', isToolbarKey: true, action: () => this.openSettings(SettingsScreen.Main) }).width(50)
       }
     }.width('100%').height(56).padding({ left: 16, right: 12 })
+      .onTouch((event: TouchEvent) => { if (this.glass) this.light = new GlassPoint(event); })
   }
 
   private setGuide(mode: number): void {
@@ -801,18 +911,21 @@ struct Index {
         }
         if (this.started) {
           this.frameMask()
-          if (this.meter) {
-            Text('等效约 ' + Math.round(this.framePlan().equivalent) + ' mm' +
-              (this.framePlan().limited ? '  ·  超出最广视角' : (this.baseMM > 0 ? '' : '  ·  视角估算')))
-              .fontSize(12).fontColor('#FFFFFF').fontWeight(FontWeight.Medium)
+          if (this.lensNotice.length > 0) {
+            Text(this.lensNotice).fontSize(12).fontColor('#FFFFFF').fontWeight(FontWeight.Medium)
+              .maxLines(1).minFontSize(10).maxFontSize(12)
+              .constraintSize({ maxWidth: Math.max(1, this.viewW - (this.meter ? 20 : 98)) })
               .padding({ top: 6, bottom: 6, left: 12, right: 12 })
-              .backgroundColor('#AC111416').borderRadius(16).position({ x: 10, y: 10 })
-          } else {
-            Button(this.guide === 0 ? '全幅' : (this.guide === 1 ? '1:1' : '3:2'))
-              .height(40).width(56).fontSize(13).padding(0).fontColor('#FFFFFF')
-              .backgroundColor('#A0121416').position({ x: Math.max(0, this.viewW - 64), y: 6 })
-              .accessibilityText('切换取景画幅')
-              .onClick(() => this.setGuide((this.guideChoice + 1) % 3))
+              .backgroundColor('#AC111416').borderRadius(16).position({ x: 10, y: 12 })
+              .hitTestBehavior(HitTestMode.None).transition(TransitionEffect.OPACITY)
+          }
+          if (!this.meter) {
+            FramePicker({ selected: this.guideChoice, nativeRatio: this.nativeRatio,
+              camera: this.cam, viewW: this.viewW, viewH: this.viewH,
+              guideW: this.guideWidth(), guideH: this.guideHeight(), rotation: this.viewRot, grid: this.grid,
+              filter: this.isNeg ? this.filterMatrix : identityMatrix(), opening: () => this.hideLensNotice(),
+              selectFrame: (mode: number) => this.setGuide(mode) })
+              .position({ x: Math.max(0, this.viewW - 78), y: 6 })
             if (this.countdown > 0) {
               Text(String(this.countdown)).fontSize(52).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
                 .backgroundColor('#80000000').borderRadius(40).width(80).height(80).textAlign(TextAlign.Center)
@@ -821,10 +934,6 @@ struct Index {
               Row().width('12%').height('12%').borderRadius(4)
                 .border({ width: 1.5, color: '#FFD799' }).outline({ width: 1, color: '#80000000' })
             }
-            Text((this.isNeg ? (this.colors.isMono() ? '黑白' : '转正') : '原片') + '   ' + this.zoomCaption())
-              .fontSize(12).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
-              .padding({ top: 6, bottom: 6, left: 12, right: 12 })
-              .backgroundColor('#A0121416').borderRadius(16).position({ x: 10, y: 10 })
             if (this.tuning && this.styleName.length > 0) {
               Text(this.styleName).fontSize(16).fontWeight(FontWeight.Medium).fontColor(Color.White)
                 .padding({ left: 18, right: 18, top: 10, bottom: 10 }).borderRadius(24)
@@ -844,6 +953,7 @@ struct Index {
         .parallelGesture(PanGesture({ direction: PanDirection.Horizontal, fingers: 1, distance: 18 })
           .onActionEnd((e: GestureEvent) => this.swipeStyle(e.offsetX)))
         .gesture(PinchGesture().onActionStart(() => {
+          this.hideLensNotice();
           this.pinchStart = this.zoomValue;
         }).onActionUpdate((e: GestureEvent) => {
           if (this.started && !this.meter && !this.capturing) this.pinchZoom(e.scale);
@@ -866,7 +976,7 @@ struct Index {
     GlassDock() {
       Row({ space: 6 }) {
         LensRail({ steps: this.presets, ratio: this.zoomValue, available: !this.capturing && !this.sampling,
-          selectLens: (z: number) => this.applyZoom(z) }).layoutWeight(1)
+          selectLens: (z: number) => this.selectLens(z) }).layoutWeight(1)
         if (this.tuning) {
           GlassKey({ label: '重置', keyHeight: 40, action: () => {
             this.colors = new ColorSettings();
@@ -886,16 +996,8 @@ struct Index {
         GlassKey({ label: this.sampling ? '采样中' : (this.hasWb ? '重采样' : '采样'),
           keyHeight: 48, textSize: 15, primary: !this.hasWb, available: !this.sampling && !this.capturing,
           hint: '采样中央片基', action: () => this.requestSample() }).layoutWeight(1)
-        Button({ type: ButtonType.Circle }) {
-          Row().width(56).height(56).borderRadius(28)
-            .backgroundColor(this.capturing ? Palette.ACCENT : Palette.TEXT1)
-            .scale({ x: this.capturing ? 0.78 : 1, y: this.capturing ? 0.78 : 1 })
-            .animation({ curve: curves.springMotion(0.25, 0.86) })
-        }.width(70).height(70).padding(0).backgroundColor(Color.Transparent)
-          .border({ width: 3, color: Palette.TEXT1 })
-          .accessibilityText('拍照并保存到相册')
-          .enabled(!this.sampling && !this.capturing && this.pending < 2)
-          .onClick(() => this.doCapture())
+        ShutterKey({ capturing: this.capturing, available: !this.sampling && this.pending < 2,
+          action: () => this.doCapture() })
         GlassKey({ label: this.isNeg ? '看原片' : '转正', keyHeight: 48, textSize: 15, accent: this.isNeg,
           available: this.hasWb && !this.sampling, action: () => this.setNegative(!this.isNeg) }).layoutWeight(1)
       }.width('100%')
@@ -903,76 +1005,9 @@ struct Index {
   }
 
   @Builder
-  preferencesPage() {
-    Column() {
-      Row() {
-        Text('设置').fontSize(24).fontWeight(FontWeight.Bold).fontColor(Palette.TEXT1).layoutWeight(1)
-        GlassKey({ label: '完成', accent: true, keyHeight: 44, textSize: 15, action: () => this.settings(false) }).width(62)
-      }.width('100%').height(64)
-      Scroll() {
-        Column({ space: 12 }) {
-          Text('外观').fontSize(14).fontColor(Palette.TEXT2)
-          Row({ space: 4 }) {
-            ForEach([0, 1, 2], (mode: number) => {
-              Button(ThemeStore.label(mode)).height(46).fontSize(14).layoutWeight(1).padding(4)
-                .backgroundColor(this.themeMode === mode ? Palette.ACCENT : Color.Transparent)
-                .fontColor(this.themeMode === mode ? Palette.ON : Palette.TEXT1)
-                .onClick(() => {
-                  ThemeStore.set(this.getUIContext().getHostContext() as common.UIAbilityContext, mode);
-                })
-            })
-          }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(28)
-          Row({ space: 12 }) {
-            Column({ space: 3 }) {
-              Text('液态玻璃').fontSize(16).fontWeight(FontWeight.Medium).fontColor(Palette.TEXT1)
-              Text(this.glass ? '已开启 · 取景色彩透入面板' : '已关闭 · 优先保证取景流畅')
-                .fontSize(12).fontColor(Palette.TEXT2)
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Toggle({ type: ToggleType.Switch, isOn: this.glass })
-              .selectedColor(Palette.ACCENT).accessibilityText('液态玻璃')
-              .onChange((value: boolean) => {
-                ThemeStore.glass(this.getUIContext().getHostContext() as common.UIAbilityContext, value);
-              })
-          }.width('100%').padding(16).borderRadius(22).backgroundColor(Palette.CHIP_BG)
-          Text('画幅遮罩 · 仅影响取景，保留完整照片').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
-          Row() {
-            ForEach(['关闭', '方形 1:1', '135 · 3:2'], (label: string, index: number) => {
-              Button(label).height(44).fontSize(13).layoutWeight(1).padding(4)
-                .backgroundColor(this.guideChoice === index ? Palette.ACCENT : Color.Transparent)
-                .fontColor(this.guideChoice === index ? Palette.ON : Palette.TEXT1)
-                .onClick(() => { this.guideChoice = index; })
-            })
-          }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(26)
-          Text('快门定时').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
-          Row({ space: 4 }) {
-            ForEach(['即时', '延时 2 秒'], (label: string, index: number) => {
-              Button(label).height(44).fontSize(14).layoutWeight(1).padding(4)
-                .backgroundColor(this.delay === (index === 1) ? Palette.ACCENT : Color.Transparent)
-                .fontColor(this.delay === (index === 1) ? Palette.ON : Palette.TEXT1)
-                .onClick(() => { this.delay = index === 1; })
-            })
-          }.width('100%').padding(4).backgroundColor(Palette.CHIP_BG).borderRadius(26)
-          Text('翻拍提示').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 16 })
-          Column({ space: 12 }) {
-            Text('把胶片放在均匀的背光上，保持镜头与胶片平行。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
-            Text('将画面之间透明的片基对准中央方框，轻点「采样」。更换胶卷或光源后，请重新采样。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
-            Text('双指捏合可连续变焦。调色盘左右调色彩，上下调明暗。轻点「浓度」可改调色温或转正强度，左右滑动取景画面或调色盘两侧可切换风格。轻点中央快门拍照并保存。点取景器右上角可直接切换画幅。').fontSize(15).fontColor(Palette.TEXT1).lineHeight(24)
-          }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(22)
-          .backgroundColor(Palette.CHIP_BG)
-          Text('胶片测光').fontSize(14).fontColor(Palette.TEXT2).margin({ top: 12 })
-          Text('在顶部进入「测光」，先选画幅。点选焦距、ISO、光圈或补偿，左右滑动刻度尺或轻点刻度选档。焦距按镜头上的实际毫米数设置，松手后改变取景。点「光圈优先」可改用快门优先。轻点「测光」在内存中取样并锁定读数，不保存照片。支持实时数据时可切到实时测光。读数来自手机自动曝光，画幅遮罩仅辅助构图。长曝光请查阅胶卷说明。')
-            .fontSize(15).fontColor(Palette.TEXT1).lineHeight(24).width('100%')
-            .padding(20).borderRadius(22).backgroundColor(Palette.CHIP_BG)
-          Text('FilmViewer   /   2.2.0').fontSize(12).fontColor(Palette.TEXT2).margin({ top: 12 })
-        }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 30 })
-      }.layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
-    }.width('100%').height('100%').padding({ left: 20, right: 20, top: this.safeTop, bottom: this.safeBottom })
-    .backgroundColor(Palette.BG)
-  }
-
-  build() {
+  cameraPage() {
     Stack() {
-      if (this.glass && this.started && this.ambient !== null && !this.showSettings) {
+      if (this.glass && this.started && this.ambient !== null) {
         // Same center, size, rotation and field of view as the finder. Only edge colors
         // are extended into the margins. A second cropped view would break alignment.
         Stack() {
@@ -985,6 +1020,18 @@ struct Index {
           .scale({ x: 5, y: 5 })
           .position({ x: (this.stageW - this.viewW) / 2, y: this.safeTop + 56 + (this.stageH - this.viewH) / 2 })
           .opacity(this.isDarkTheme() ? 0.36 : 0.34).hitTestBehavior(HitTestMode.None)
+      }
+      if (this.glass && this.started) {
+        // Keep the warm and cool reflections behind the camera texture and outside the filter.
+        Row().width(230).height(170).position({ x: -34, y: this.safeTop - 60 })
+          .radialGradient({ center: ['50%', '50%'], radius: 85,
+            colors: [[this.isDarkTheme() ? '#4FC06A24' : '#77FFB668', 0], ['#00FFB668', 1]] })
+          .hitTestBehavior(HitTestMode.None)
+        Row().width(204).height(204).align(Alignment.BottomEnd)
+          .markAnchor({ x: '75%', y: '76%' }).position({ x: '100%', y: '100%' })
+          .radialGradient({ center: ['50%', '50%'], radius: 100,
+            colors: [[this.isDarkTheme() ? '#6E16879A' : '#9661CDDA', 0], ['#0061CDDA', 1]] })
+          .hitTestBehavior(HitTestMode.None)
       }
       Column() {
         if (this.started) {
@@ -999,7 +1046,7 @@ struct Index {
                 if (this.meter) {
                   MeterPanel({ setup: this.setup, reading: this.fixedEV ?? this.liveEV,
                     live: this.liveEV !== null, locked: this.fixedEV !== null, busy: this.measuring,
-                    note: this.meterNote, reframe: () => this.reframe(), measure: () => this.readLight(),
+                    note: this.meterNote, reframe: (lens: boolean) => this.reframe(lens), measure: () => this.readLight(),
                     toggle: () => { this.fixedEV = this.fixedEV === null ? this.liveEV : null; } })
                 } else {
                   this.controls()
@@ -1009,6 +1056,7 @@ struct Index {
             .width(this.wide ? 310 : '100%')
             .padding({ left: 10, right: 10, top: 4, bottom: 10 })
             .flexShrink(0)
+            .onTouch((event: TouchEvent) => { if (this.glass) this.light = new GlassPoint(event); })
             .parallelGesture(PanGesture({ direction: PanDirection.Vertical, distance: 18 })
               .onActionStart(() => { this.allowPanelSwipe = !this.editingColor && !this.meter && !this.changing; })
               .onActionEnd((e: GestureEvent) => {
@@ -1021,17 +1069,58 @@ struct Index {
         }.width('100%').layoutWeight(1)
       }.width('100%').height('100%').padding({ top: this.safeTop, bottom: this.safeBottom })
       .enabled(!this.changing)
+      .accessibilityLevel(this.showSettings ? 'no-hide-descendants' : 'auto')
       if (this.changing) {
         LoadingProgress().width(38).height(38).color('#FFFFFF').backgroundColor('#80101519').borderRadius(20)
       }
       if (!this.started) {
         this.welcome()
       }
+    }.width('100%').height('100%').backgroundColor(Palette.BG).clip(true)
+      .translate({ x: -0.27 * this.pageWidth * Math.min(1, this.pageDepth) })
+      .hitTestBehavior(this.showSettings ? HitTestMode.Block : HitTestMode.Default)
+  }
+
+  @Builder
+  settingsLayer(screen: SettingsScreen, level: number) {
+    // The previous page travels a shorter distance, with a restrained edge shadow.
+    Row().width('100%').height('100%').backgroundColor('#27000000')
+      .opacity(Math.max(0, Math.min(1, this.pageDepth - level + 1)))
+      .hitTestBehavior(HitTestMode.Block)
+    Stack() {
+      SettingsPanel({ screen: screen, nativeRatio: this.nativeRatio, guide: $guideChoice, delay: $delay, topInset: this.safeTop,
+        bottomInset: this.safeBottom, dark: this.isDarkTheme(), tint: this.ambient,
+        push: (to: SettingsScreen) => this.openSettings(to), goBack: () => this.popSettings() })
+    }.width('100%').height('100%').backgroundColor(Palette.BG)
+      .shadow({ radius: 12, color: '#21000000', offsetX: -3 })
+      .translate({ x: this.pageWidth * (level - this.pageDepth) * (this.pageDepth > level ? 0.27 : 1) })
+      .accessibilityLevel(this.stackDepth() === level ? 'auto' : 'no-hide-descendants')
+  }
+
+  build() {
+    Stack() {
+      this.cameraPage()
       if (this.showSettings) {
-        this.preferencesPage()
+        Stack() {
+          this.settingsLayer(SettingsScreen.Main, 1)
+          if (this.settingsScreen !== SettingsScreen.Main) {
+            this.settingsLayer(this.settingsScreen, 2)
+          }
+        }.width('100%').height('100%')
+          .parallelGesture(PanGesture({ direction: PanDirection.Horizontal, distance: 5 })
+            .onActionStart((e: GestureEvent) => {
+              const finger = e.fingerList[0];
+              // The selector tracks begin further in. Scrolling and scrubbing never pop the page.
+              this.edgeDrag = !this.sliding && !!finger && finger.localX - e.offsetX <= 30 && e.offsetX > 0;
+              this.dragBack(e.offsetX);
+            })
+            .onActionUpdate((e: GestureEvent) => this.dragBack(e.offsetX))
+            .onActionEnd((e: GestureEvent) => this.endBack(e.velocityX, false))
+            .onActionCancel(() => this.endBack(0, true)))
       }
     }.width('100%').height('100%').backgroundColor(Palette.BG).clip(true)
     .onAreaChange((_old: Area, now: Area) => {
+      this.pageWidth = Math.max(1, Number(now.width));
       this.wide = Number(now.width) > Number(now.height) && Number(now.width) >= 540;
       this.readSafeArea();
     })

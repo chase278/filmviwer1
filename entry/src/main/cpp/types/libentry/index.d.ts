@@ -1,3 +1,5 @@
+import { image } from '@kit.ImageKit';
+
 /**
  * Native 负片处理模块（libfilmviewer_napi.so）
  *
@@ -8,6 +10,9 @@
 /** 在工作线程应用与预览一致的 ArkUI 4×5 颜色矩阵，保留原始 alpha。 */
 export function applyAffine(buffer: ArrayBuffer, width: number, height: number,
   matrix: number[]): Promise<ArrayBuffer>;
+
+/** Only for an exclusively owned, editable decode. False leaves the image untouched. */
+export function tryApplyPixelMap(pm: image.PixelMap, matrix: number[]): Promise<boolean>;
 
 /**
  * 统计 RGBA8888 缓冲区各通道直方图。
@@ -66,3 +71,21 @@ export function nv21ToRgba(buffer: ArrayBuffer, width: number, height: number,
  */
 export function nv21ToRgbaInto(src: ArrayBuffer, dst: ArrayBuffer, width: number, height: number,
   rowStride: number, chromaStride: number, ambient?: boolean): void;
+
+/** Popup bounds relative to the viewfinder, in vp. */
+export interface RimGeometry {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  guideW: number;
+  guideH: number;
+  rotation: number;
+  menuW: number;
+  menuH: number;
+  grid: boolean;
+}
+
+/** Refract the NV21 preview at the menu edge into a reusable straight-alpha RGBA buffer. */
+export function menuRim(src: ArrayBuffer, dst: ArrayBuffer, width: number, height: number,
+  stride: number, area: RimGeometry): boolean;

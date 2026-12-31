@@ -10,6 +10,7 @@ const KEY_THEME: string = 'theme_mode';
 
 /** 玻璃材质开关，首次安装默认关闭。 */
 export const KEY_GLASS: string = 'fvGlassEnabled';
+export const KEY_FAST_SAVE: string = 'fvFastSave';
 export const KEY_THEME_MODE: string = 'fvThemeMode';
 /** AppStorage 键：当前实际生效的深浅色（仅「跟随系统」时才会被系统推送更新） */
 export const KEY_COLOR_MODE: string = 'fvColorMode';
@@ -48,6 +49,7 @@ export class ThemeStore {
       const p: preferences.Preferences =
         preferences.getPreferencesSync(context, { name: PREF_FILE });
       AppStorage.setOrCreate(KEY_GLASS, p.getSync(KEY_GLASS, false) === true);
+      AppStorage.setOrCreate(KEY_FAST_SAVE, p.getSync(KEY_FAST_SAVE, false) === true);
       const mode: number = p.getSync(KEY_THEME, ThemeMode.FOLLOW) as number;
       AppStorage.setOrCreate(KEY_THEME_MODE, mode);
       context.getApplicationContext().setColorMode(ThemeStore.toColorMode(mode));
@@ -59,13 +61,21 @@ export class ThemeStore {
   }
 
   static glass(context: Context, enabled: boolean): void {
-    AppStorage.setOrCreate(KEY_GLASS, enabled);
+    ThemeStore.setFlag(context, KEY_GLASS, enabled);
+  }
+
+  static fastSave(context: Context, enabled: boolean): void {
+    ThemeStore.setFlag(context, KEY_FAST_SAVE, enabled);
+  }
+
+  private static setFlag(context: Context, key: string, enabled: boolean): void {
+    AppStorage.setOrCreate(key, enabled);
     try {
       const p = preferences.getPreferencesSync(context, { name: PREF_FILE });
-      p.putSync(KEY_GLASS, enabled);
-      p.flush().catch(() => hilog.warn(DOMAIN, TAG, 'glass preference flush failed'));
+      p.putSync(key, enabled);
+      p.flush().catch(() => hilog.warn(DOMAIN, TAG, 'preference flush failed'));
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'glass preference unavailable');
+      hilog.warn(DOMAIN, TAG, 'preference unavailable');
     }
   }
 

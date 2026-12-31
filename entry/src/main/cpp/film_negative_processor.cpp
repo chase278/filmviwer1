@@ -22,6 +22,20 @@ inline uint8_t ClampToByte(float v)
 
 } // namespace
 
+bool FilmNegativeProcessor::ApplyRows(uint8_t* pixels, size_t width, size_t height, size_t stride, const float* m)
+{
+    if (!pixels || !m || !width || !height || width > stride / 4 || stride > SIZE_MAX / height) return false;
+    if (stride == width * 4) {
+        ApplyMatrix(pixels, pixels, width * height, m);
+    } else {
+        for (size_t y = 0; y < height; ++y) {
+            auto* row = pixels + y * stride;
+            ApplyMatrix(row, row, width, m);
+        }
+    }
+    return true;
+}
+
 void FilmNegativeProcessor::ApplyMatrix(const uint8_t* src, uint8_t* dst, size_t count, const float* m)
 {
     if (!src || !dst || !m || count == 0) return;
@@ -206,6 +220,63 @@ void FilmNegativeProcessor::Nv21ToRgba(const uint8_t* src, uint8_t* dst,
             dst[3] = 255;
         }
     }
+}
+
+bool FilmNegativeProcessor::MenuRim(const uint8_t* src, size_t srcLen, uint8_t* dst, size_t dstLen,
+                                     int width, int height, int stride, const RimGeometry& a)
+{
+    if (!src || !dst || src == dst || width < 2 || height < 2 || (width & 1) || (height & 1) ||
+        stride < width || uint64_t(stride) * height * 3 / 2 > srcLen ||
+        a.menuW < 48 || a.menuH < 48 || uint64_t(a.menuW) * a.menuH * 4 > dstLen ||
+        !std::isfinite(a.left) || !std::isfinite(a.top) || !std::isfinite(a.width) || !std::isfinite(a.height) ||
+        !(a.width > 0 && a.height > 0 && a.guideW > 0 && a.guideH > 0) ||
+        a.rotation < 0 || a.rotation >= 360 || a.rotation % 90) return false;
+
+    // Inverse map a 17 vp band along the outward normal of the rounded
+    // rectangle. Leave its centre transparent for ArkUI's live backdrop blur.
+    constexpr float radius = 24, band = 17;
+    const float hw = a.menuW * 0.5f, hh = a.menuH * 0.5f;
+    const auto* vu = src + size_t(stride) * height;
+    std::memset(dst, 0, size_t(a.menuW) * a.menuH * 4);
+    for (int j = 0; j < a.menuH; ++j) {
+        const float y = j + 0.5f - hh;
+        const float dy = std::max(0.0f, std::abs(y) - hh + radius);
+        for (int i = 0; i < a.menuW; ++i) {
+            const float x = i + 0.5f - hw;
+            const float dx = std::max(0.0f, std::abs(x) - hw + radius);
+            const float len = std::sqrt(dx * dx + dy * dy);
+            const float depth = radius - len;
+            if (depth < 0 || depth >= band) continue;
+            const float k = 1 - depth / band;
+            const float pull = 13 * k * k / len;
+            const float vx = a.left + i + 0.5f + std::copysign(dx * pull, x) - a.width / 2;
+            const float vy = a.top + j + 0.5f + std::copysign(dy * pull, y) - a.height / 2;
+            if (std::abs(vx) >= a.guideW / 2 || std::abs(vy) >= a.guideH / 2) continue;
+
+            float u = vx / a.width, v = vy / a.height;
+            if (a.rotation == 90 || a.rotation == 270) std::swap(u, v);
+            if (a.rotation == 180 || a.rotation == 270) u = -u;
+            if (a.rotation == 90 || a.rotation == 180) v = -v;
+            const float sx = (0.5f + u) * width, sy = (0.5f + v) * height;
+            if (!(sx >= 0 && sx < width && sy >= 0 && sy < height)) continue;
+            const auto col = size_t(sx), row = size_t(sy);
+            const auto* chroma = vu + (row / 2) * stride + (col & ~size_t(1));
+            const int luma = (int(src[row * stride + col]) - 16) * 74 + 32;
+            const int cr = int(chroma[0]) - 128, cb = int(chroma[1]) - 128;
+            const bool line = a.grid && (std::abs(std::abs(vx) - a.guideW / 6) < 0.75f ||
+                                         std::abs(std::abs(vy) - a.guideH / 6) < 0.75f);
+            auto channel = [line](int value) {
+                const int rgb = std::clamp(value >> 6, 0, 255);
+                return line ? 136 + rgb * 119 / 255 : rgb;
+            };
+            auto* p = dst + (size_t(j) * a.menuW + i) * 4;
+            p[0] = channel(luma + 102 * cr);
+            p[1] = channel(luma - 25 * cb - 52 * cr);
+            p[2] = channel(luma + 129 * cb);
+            p[3] = ClampToByte(178 * k * k * std::min(1.0f, depth));
+        }
+    }
+    return true;
 }
 
 // Sample four points per tile directly from the NV21 preview. No full-size RGB backdrop or blur pass.
