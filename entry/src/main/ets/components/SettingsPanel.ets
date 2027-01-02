@@ -149,7 +149,7 @@ export struct SettingsPanel {
   captureOptions() {
     this.caption('拍摄')
     GlassDock({ card: true }) {
-      this.label('画幅遮罩', '只影响取景，保存完整照片')
+      this.label('拍摄画幅', '原片和转正片均按所选画幅保存')
       GlassSelector({ labels: [this.nativeRatio, '方形 1:1', '135 · 3:2'], selected: this.guide,
         change: (index: number) => { this.guide = index; } })
       this.separator()
@@ -225,7 +225,7 @@ export struct SettingsPanel {
     GlassDock({ card: true }) {
       this.tip('布光与采样', '把胶片放在均匀的背光上，让镜头与胶片平行。将画格之间的透明片基对准中央方框，轻点「采样」。更换胶卷或光源后，请重新采样。')
       this.tip('构图与调色', '点右上角的画幅按钮，在菜单中点选或上下滑动，松手选定 ' + this.nativeRatio + '、1:1 或 3:2。点倍率切换镜头，双指捏合连续变焦。打开「调色」，左右滑动点阵调色彩，上下调明暗。点「浓度」可切换到色温或转正强度。在取景画面或点阵两侧左右滑动，可切换风格。')
-      this.tip('拍照与保存', '轻点中央快门保存当前效果。想保留底片原貌，先点「看原片」。上一张还在保存时，可以再拍一张。')
+      this.tip('拍照与保存', '轻点中央快门，按所选画幅保存照片。1:1 和 3:2 只保留取景框内的画面。想保存完整底片，请选 ' + this.nativeRatio + ' 并切到「看原片」。上一张还在保存时，可以再拍一张。')
     }
     Blank().height(12)
     this.caption('胶片测光')

@@ -2,6 +2,7 @@ import { MeterReader } from './MeterReader';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { ZoomPreset, zoomLabel } from './Zoom';
 import { camera } from '@kit.CameraKit';
+import { display } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
@@ -41,10 +42,13 @@ const PHOTO_TARGET_PX: number = 12_000_000;
 /** 预览 PixelMap 复用池上限：够 UI 持有一帧 + 回调在途一帧，多留无益 */
 const PM_POOL_MAX: number = 4;
 
-/**
- * 选取最接近目标像素数、且宽高比接近 4:3 / 3:4 的 Profile。
- */
-function pickProfile(profiles: Array<camera.Profile>, targetPx: number, maxPx: number): camera.Profile {
+function aspect(size: camera.Size): number {
+  return Math.max(size.width, size.height) / Math.min(size.width, size.height);
+}
+
+// Prefer the photo's aspect ratio on both previews, within their pixel budgets.
+function pickProfile(profiles: Array<camera.Profile>, targetPx: number, maxPx: number,
+  targetAspect: number = 4 / 3): camera.Profile {
   if (profiles.length === 0) {
     throw new Error('No compatible camera profile');
   }
@@ -52,8 +56,7 @@ function pickProfile(profiles: Array<camera.Profile>, targetPx: number, maxPx: n
   let bestScore: number = Number.MAX_VALUE;
   for (const p of profiles) {
     const px: number = p.size.width * p.size.height;
-    const ratio: number = Math.max(p.size.width, p.size.height) / Math.min(p.size.width, p.size.height);
-    const score: number = (px > maxPx ? 100 : 0) + Math.abs(ratio - 4 / 3) * 6 +
+    const score: number = (px > maxPx ? 100 : 0) + Math.abs(aspect(p.size) - targetAspect) * 6 +
       Math.abs(Math.log(px / targetPx));
     if (score < bestScore) {
       bestScore = score;
@@ -77,6 +80,9 @@ export class CameraController {
   private camIn: camera.CameraInput | null = null;
   private prevOutDisp: camera.PreviewOutput | null = null;
   private prevOutCap: camera.PreviewOutput | null = null;
+  private displayListener: (() => void) | null = null;
+  private displayDegrees: number = 0;
+  onPreviewRotation: (rotation: number) => void = () => {};
   private photoOut: camera.PhotoOutput | null = null;
   private reader: MeterReader | null = null;
   private sess: camera.PhotoSession | null = null;
@@ -106,7 +112,7 @@ export class CameraController {
 
   prevW: number = 1440;
   prevH: number = 1080;
-  photoPixels: number = 0;
+  photoSize: camera.Size = { width: 0, height: 0 };
   /** 滤镜通道的实际分辨率（比取景器小，用于降像素换帧率） */
   filterW: number = 960;
   filterH: number = 720;
@@ -185,10 +191,10 @@ export class CameraController {
         p.format === camera.CameraFormat.CAMERA_FORMAT_YUV_420_SP);
       const photos: camera.Profile[] = cap.photoProfiles.filter((p: camera.Profile) =>
         p.format === camera.CameraFormat.CAMERA_FORMAT_JPEG);
-      const pp: camera.Profile = pickProfile(preview, PREVIEW_MAX_PX, PREVIEW_MAX_PX);
       const fp: camera.Profile = pickProfile(photos, PHOTO_TARGET_PX, 64_000_000);
-      this.photoPixels = fp.size.width * fp.size.height;
-      const fpp: camera.Profile = pickProfile(preview, FILTER_PREVIEW_PX, PREVIEW_MAX_PX);
+      this.photoSize = fp.size;
+      const pp = pickProfile(preview, PREVIEW_MAX_PX, PREVIEW_MAX_PX, aspect(fp.size));
+      const fpp = pickProfile(preview, FILTER_PREVIEW_PX, PREVIEW_MAX_PX, aspect(pp.size));
       this.prevW = pp.size.width;
       this.prevH = pp.size.height;
       this.filterW = fpp.size.width;
@@ -222,6 +228,7 @@ export class CameraController {
       sess.addOutput(this.photoOut);
       await sess.commitConfig();
       if (token !== this.sessionToken) return;
+      this.followDisplay(dev, this.prevOutDisp);
       if (this.reader !== null) this.reader.start(sess);
       await sess.start();
 
@@ -369,35 +376,53 @@ export class CameraController {
     }
   }
 
-  /**
-   * 预览在当前屏幕旋转下需要额外旋转的角度（0/90/180/270）。
-   *
-   * 预览流按传感器朝向产出（横向），竖屏时画面会被旋转 90°。
-   * 取景器与负片叠加层都必须按这个角度旋转，否则两者方向不一致。
-   */
-  previewRotation(displayRotation: number): number {
-    if (this.prevOutDisp === null) {
-      return 0;
-    }
+  // A half turn need not resize the window. Re-read CameraKit's angle even
+  // for the same display rotation when a foldable switches screens.
+  private followDisplay(dev: camera.CameraDevice, output: camera.PreviewOutput): void {
+    const update = (): void => {
+      if (this.prevOutDisp !== output) return;
+      try {
+        this.displayDegrees = display.getDefaultDisplaySync().rotation * 90;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'display rotation unavailable');
+      }
+      let angle: camera.ImageRotation = (dev.cameraOrientation + this.displayDegrees) % 360;
+      try {
+        const rotation = output.getPreviewRotation(this.displayDegrees);
+        if (rotation !== undefined) angle = rotation;
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'using camera installation angle for preview');
+      }
+      // CameraKit transforms the XComponent surface. The ImageReceiver's
+      // raw NV21 bytes are rotated once by ArkUI, using the very same angle.
+      try {
+        output.setPreviewRotation(angle, false);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'setPreviewRotation failed');
+      }
+      this.onPreviewRotation(angle);
+      hilog.info(DOMAIN, TAG, 'display=%{public}d preview=%{public}d', this.displayDegrees, angle);
+    };
+    this.displayListener = update;
     try {
-      return this.prevOutDisp.getPreviewRotation(displayRotation);
+      display.on('change', update);
+      if (display.isFoldable()) display.on('foldDisplayModeChange', update);
     } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'getPreviewRotation unavailable');
-      return 0;
+      hilog.warn(DOMAIN, TAG, 'display listener unavailable');
     }
+    update();
   }
 
-  /**
-   * 预览旋转后的显示宽高。
-   * 旋转 90/270 时宽高交换；surface 必须按这个尺寸设置，
-   * 否则相机把横向帧铺进竖向 surface 会变形（预览被压扁）。
-   */
-  previewDisplaySize(displayRotation: number): number[] {
-    const r: number = this.previewRotation(displayRotation);
-    if (r === 90 || r === 270) {
-      return [this.prevH, this.prevW];
+  private stopFollowingDisplay(): void {
+    const update = this.displayListener;
+    if (update === null) return;
+    this.displayListener = null;
+    try {
+      display.off('change', update);
+      if (display.isFoldable()) display.off('foldDisplayModeChange', update);
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'display listener removal failed');
     }
-    return [this.prevW, this.prevH];
   }
 
   // A frame is eligible for reuse only after the view has retired it.
@@ -485,7 +510,19 @@ export class CameraController {
     const token: number = this.sessionToken;
     try {
       if (this.photoOut === null) throw new Error('camera closed');
-      await this.photoOut.capture();
+      // Match the viewfinder, including when the tablet is flat or its
+      // gravity-based photo orientation differs from the active display.
+      let rotation: camera.ImageRotation | undefined = undefined;
+      try {
+        rotation = this.photoOut.getPhotoRotation(this.displayDegrees);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, 'photo rotation unavailable');
+      }
+      if (rotation === undefined) await this.photoOut.capture();
+      else {
+        hilog.info(DOMAIN, TAG, 'shutter display=%{public}d photo=%{public}d', this.displayDegrees, rotation);
+        await this.photoOut.capture({ rotation: rotation });
+      }
     } catch (e) {
       if (token === this.sessionToken) this.onCaptureError();
     }
@@ -531,6 +568,7 @@ export class CameraController {
   /** 释放全部资源。顺序：停会话 → 释放输出 → 关输入 → 释放接收器 */
   release(): void {
     this.sessionToken++;
+    this.stopFollowingDisplay();
     if (this.reader !== null) this.reader.close();
     this.reader = null;
     this.frameBusy = false;

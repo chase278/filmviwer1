@@ -3,7 +3,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { hdsEffect } from '@kit.UIDesignKit';
 import { Palette } from '../common/DesignTokens';
 import { KEY_GLASS } from '../common/ThemeStore';
-import { ZoomPreset, railIndex } from '../common/Zoom';
+import { ZoomPreset, railCellWidth, railIndex } from '../common/Zoom';
 import { GlassReflection } from './GlassLight';
 
 export function lightPosition(point: number, size: number): number {
@@ -142,11 +142,11 @@ export struct ShutterKey {
 @Component
 export struct LensRail {
   @StorageLink(KEY_GLASS) glass: boolean = false;
-  @Prop @Watch('syncPosition') steps: ZoomPreset[] = [];
+  @Prop @Watch('fitCells') steps: ZoomPreset[] = [];
   @Prop @Watch('syncPosition') ratio: number = 1;
   @Prop available: boolean = true;
   selectLens: (z: number) => number = (z: number) => z;
-  private readonly cell: number = 50;
+  @State private cell: number = 50;
   @State private travel: number = 0;
   @State private elongation: number = 0;
   @State private dragging: boolean = false;
@@ -166,6 +166,18 @@ export struct LensRail {
 
   aboutToDisappear(): void {
     clearTimeout(this.rebound);
+  }
+
+  private fitCells(): void {
+    const next = railCellWidth(this.railWidth, this.steps.length);
+    if (next !== this.cell) {
+      this.tracking = false;
+      this.dragging = false;
+      this.cell = next;
+      this.travel = railIndex(this.steps, this.ratio) * next;
+    } else {
+      this.syncPosition();
+    }
   }
 
   private syncPosition(): void {
@@ -290,6 +302,9 @@ export struct LensRail {
       }.width(this.cell * this.steps.length + 8).height(44)
       .onTouch((e: TouchEvent) => this.railTouch(e))
     }.width('100%').height(46).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-    .onAreaChange((_old: Area, now: Area) => { this.railWidth = Number(now.width); })
+    .onAreaChange((_old: Area, now: Area) => {
+      this.railWidth = Number(now.width);
+      this.fitCells();
+    })
   }
 }

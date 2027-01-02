@@ -1,6 +1,6 @@
 {
   "name": "filmviewer",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "modelVersion": "6.0.2",
   "description": "Film Negative Viewer App for HarmonyOS",
   "dependencies": {},

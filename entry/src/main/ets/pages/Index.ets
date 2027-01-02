@@ -1,6 +1,6 @@
 import { SettingsPanel, SettingsScreen } from '../components/SettingsPanel';
 import { FramePicker } from '../components/FramePicker';
-import { previewRatio } from '../common/Framing';
+import { frameSize, previewRatio } from '../common/Framing';
 import { GlassKey, LensRail, ShutterKey } from '../components/GlassControls';
 import { GlassPoint } from '../components/GlassLight';
 import { MeterReader } from '../common/MeterReader';
@@ -70,6 +70,7 @@ struct Index {
   private sampleTimer: number = -1;
   private photoTimer: number = -1;
   private shotMatrix: number[] | null = null;
+  private shotGuide: number = 0;
   private shotFastPixels: number = 0;
   private resumeCamera: boolean = false;
   @State wide: boolean = false;
@@ -143,6 +144,10 @@ struct Index {
     this.cam = new CameraController(c);
     this.imgSvc = new ImageService(c);
 
+    this.cam.onPreviewRotation = (rotation: number): void => {
+      this.viewRot = rotation;
+      this.resizeViewfinder();
+    };
     this.cam.onCaptureError = (): void => {
       if (this.capturing && this.photoTimer !== -1) {
         clearTimeout(this.photoTimer);
@@ -307,7 +312,6 @@ struct Index {
       this.cam.ambientEnabled = this.glass && !this.showSettings;
       this.syncZoom();
       this.presets = makePresets(this.zoomMin, this.zoomMax, this.cam.focalSteps);
-      this.resizeViewfinder();
       this.started = true;
       if (this.meter) this.reframe();
       this.status = this.hasWb ? '片基已校准' : '将透明片基对准中央方框';
@@ -414,7 +418,6 @@ struct Index {
       this.cam.ambientEnabled = this.glass;
       this.syncZoom();
       this.presets = makePresets(this.zoomMin, this.zoomMax, this.cam.focalSteps);
-      this.resizeViewfinder();
       if (toMeter) this.reframe();
       else this.applyZoom(this.filmZoom, false);
     } catch (e) {
@@ -451,16 +454,11 @@ struct Index {
     if (this.cam === null) {
       return;
     }
-    let rot: number = 0;
-    try {
-      rot = display.getDefaultDisplaySync().rotation;
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, 'display rotation unavailable');
-    }
-    const size: number[] = this.cam.previewDisplaySize(rot);
-    this.nativeRatio = previewRatio(size[0], size[1]);
-    this.viewRot = this.cam.previewRotation(rot);
-    const ratio: number = size[0] / Math.max(1, size[1]);
+    const swap = this.viewRot === 90 || this.viewRot === 270;
+    const width = swap ? this.cam.prevH : this.cam.prevW;
+    const height = swap ? this.cam.prevW : this.cam.prevH;
+    this.nativeRatio = previewRatio(this.cam.photoSize.width, this.cam.photoSize.height);
+    const ratio = width / height;
     const availW: number = Math.max(1, this.stageW - VIEW_MARGIN * 2);
     const availH: number = Math.max(1, this.stageH - VIEW_MARGIN * 2);
     let w: number = availW;
@@ -474,7 +472,7 @@ struct Index {
     // Let ArkUI size the surface from the actual view bounds in physical pixels.
     hilog.info(DOMAIN, TAG,
       'viewfinder: stream=%{public}dx%{public}d display=%{public}dx%{public}d box=%{public}dx%{public}d',
-      this.cam.prevW, this.cam.prevH, size[0], size[1], this.viewW, this.viewH);
+      this.cam.prevW, this.cam.prevH, width, height, this.viewW, this.viewH);
   }
 
   // ── 镜头与变焦 ──────────────────────────────────────────
@@ -742,6 +740,7 @@ struct Index {
 
   private doCapture(): void {
     if (!this.started || this.capturing || this.sampling || this.pending >= 2 || this.cam === null) return;
+    this.shotGuide = this.guide;
     this.capturing = true;
     if (this.delay) {
       this.countdown = 2;
@@ -764,7 +763,7 @@ struct Index {
     }
     this.shotStart = Date.now();
     this.shotMatrix = this.isNeg ? buildFilterMatrix(this.params) : null;
-    this.shotFastPixels = this.fastSave ? this.cam.photoPixels : 0;
+    this.shotFastPixels = this.fastSave ? this.cam.photoSize.width * this.cam.photoSize.height : 0;
     this.status = '正在拍摄…';
     this.photoTimer = setTimeout(() => {
       // This output has no request ID. Retire it so a late asset cannot fulfill a retry.
@@ -781,6 +780,7 @@ struct Index {
     const id: number = this.epoch;
     const service: ImageService = this.imgSvc;
     const matrix: number[] | null = this.shotMatrix;
+    const guide = this.shotGuide;
     const start: number = this.shotStart;
     const ready: number = Date.now();
     if (this.pending === 0) this.saveIssue = '';
@@ -788,10 +788,12 @@ struct Index {
     this.capturing = false;
     this.status = this.pending > 1 ? '正在保存 2 张照片…' : '保存中，可继续拍摄';
     try {
-      const ok = await service.saveShot(asset, matrix, this.shotFastPixels);
-      hilog.info(DOMAIN, TAG, 'saved filter=%{public}d capture=%{public}d total=%{public}d ms',
-        matrix === null ? 0 : 1, ready - start, Date.now() - start);
-      if (id === this.epoch && !ok && !this.saveIssue) this.saveIssue = '转正失败，已保留原片';
+      const ok = await service.saveShot(asset, matrix, this.shotFastPixels, guide);
+      hilog.info(DOMAIN, TAG, 'saved filter=%{public}d guide=%{public}d capture=%{public}d total=%{public}d ms',
+        matrix === null ? 0 : 1, guide, ready - start, Date.now() - start);
+      if (id === this.epoch && !ok && !this.saveIssue) {
+        this.saveIssue = guide === 0 ? '转正失败，已保留原片' : '处理失败，已保存未裁切的原片';
+      }
     } catch (e) {
       const error = e as BusinessError;
       hilog.error(DOMAIN, TAG, 'gallery save failed %{public}d', error.code);
@@ -858,20 +860,14 @@ struct Index {
     });
   }
 
-  private guideRatio(): number {
-    if (this.guide === 0) return this.viewW / Math.max(1, this.viewH);
-    if (this.guide === 1) return 1;
-    return this.viewW > this.viewH ? 1.5 : 2 / 3;
-  }
-
   private guideWidth(): number {
     if (this.meter) return this.framePlan().width;
-    return Math.min(this.viewW, this.viewH * this.guideRatio());
+    return frameSize(this.guide, this.viewW, this.viewH).width;
   }
 
   private guideHeight(): number {
     if (this.meter) return this.framePlan().height;
-    return Math.min(this.viewH, this.viewW / this.guideRatio());
+    return frameSize(this.guide, this.viewW, this.viewH).height;
   }
 
   @Builder

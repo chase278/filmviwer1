@@ -42,6 +42,12 @@ export function makePresets(lo: number, hi: number, points: ZoomPreset[]): ZoomP
   return list.sort((a: ZoomPreset, b: ZoomPreset) => a.ratio - b.ratio);
 }
 
+// Keep the two 4 vp insets and a 44 vp touch target. Longer rails scroll.
+export function railCellWidth(width: number, count: number): number {
+  if (width <= 0 || count <= 0) return 50;
+  return Math.max(44, Math.min(50, Math.floor((width - 8) / count)));
+}
+
 // A pinch halfway between two optical stops should also lie halfway on the rail.
 export function railIndex(presets: ZoomPreset[], ratio: number): number {
   if (!presets.length || !Number.isFinite(ratio) || ratio <= presets[0].ratio) return 0;

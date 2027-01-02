@@ -4,6 +4,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { FilterParams, ChannelLevels, identityMatrix, wbFromCast } from './FilmFilter';
+import { frameSize } from './Framing';
 import native from 'libfilmviewer_napi.so';
 
 const TAG: string = 'FilmViewer';
@@ -18,6 +19,40 @@ const HIST_STRIDE: number = 3;
 
 /** 片基采样框半边长占比，与取景框的 12% 标线一致 */
 const CAST_REGION: number = 0.06;
+
+function cropRegion(size: image.Size, guide: number): image.Region | undefined {
+  const frame = frameSize(guide, size.width, size.height, true);
+  if (frame.width === size.width && frame.height === size.height) return undefined;
+  return {
+    x: Math.floor((size.width - frame.width) / 2),
+    y: Math.floor((size.height - frame.height) / 2),
+    size: frame
+  };
+}
+
+// ImageKit returns the EXIF name on most cameras. A JPEG packed from a
+// PixelMap no longer carries this tag, so apply its transform to the pixels.
+const ORIENTATIONS: string[] = ['Top-left', 'Top-right', 'Bottom-right', 'Bottom-left',
+  'Left-top', 'Right-top', 'Right-bottom', 'Left-bottom'];
+
+async function readOrientation(source: image.ImageSource): Promise<number> {
+  try {
+    const tag = await source.getImageProperty(image.PropertyKey.ORIENTATION);
+    const index = ORIENTATIONS.indexOf(tag);
+    return index >= 0 ? index + 1 : Number(tag);
+  } catch (e) {
+    // Cameras may already have rotated the pixels and omitted the tag.
+    return 1;
+  }
+}
+
+async function orientPhoto(pm: image.PixelMap, orientation: number): Promise<void> {
+  if (orientation === 2 || orientation === 5 || orientation === 7) await pm.flip(true, false);
+  if (orientation === 4) await pm.flip(false, true);
+  if (orientation === 3) await pm.rotate(180);
+  if (orientation === 6 || orientation === 7) await pm.rotate(90);
+  if (orientation === 5 || orientation === 8) await pm.rotate(270);
+}
 
 /** 片基色采样结果 */
 interface CastSample {
@@ -186,19 +221,34 @@ export class ImageService {
     return this.requestSource(asset, photoAccessHelper.DeliveryMode.HIGH_QUALITY_MODE);
   }
 
-  private async renderPhoto(source: image.ImageSource, matrix: number[], started: number, ready: number):
-    Promise<ArrayBuffer> {
+  private async renderPhoto(source: image.ImageSource, matrix: number[] | null, guide: number,
+    started: number, ready: number): Promise<ArrayBuffer> {
     const decoding = Date.now();
     let pm: image.PixelMap;
+    let orientation: number;
     try {
-      pm = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888, editable: true });
+      const options: image.DecodingOptions = { desiredPixelFormat: image.PixelMapFormat.RGBA_8888, editable: true };
+      if (guide !== 0) {
+        // Crop in the JPEG's own coordinates before rotating. The long side
+        // follows the photo, independent of subsequent screen rotations.
+        const region = cropRegion((await source.getImageInfo()).size, guide);
+        if (region) options.desiredRegion = region;
+      }
+      orientation = await readOrientation(source);
+      pm = await source.createPixelMap(options);
     } finally {
       await source.release().catch(() => {});
     }
     const decoded = Date.now();
     let processed: image.PixelMap = pm;
     try {
-      processed = await this.processFinal(pm, matrix);
+      // A decoder may return the entire frame or round to a block boundary.
+      if (guide !== 0) {
+        const remaining = cropRegion((await pm.getImageInfo()).size, guide);
+        if (remaining) await pm.crop(remaining);
+      }
+      await orientPhoto(pm, orientation);
+      if (matrix !== null) processed = await this.processFinal(pm, matrix);
       const transformed = Date.now();
       const packer = image.createImagePacker();
       try {
@@ -217,20 +267,20 @@ export class ImageService {
     }
   }
 
-  async saveShot(asset: photoAccessHelper.PhotoAsset, matrix: number[] | null, fastPixels: number = 0):
+  async saveShot(asset: photoAccessHelper.PhotoAsset, matrix: number[] | null, fastPixels: number = 0, guide: number = 0):
     Promise<boolean> {
     const helper = photoAccessHelper.getPhotoAccessHelper(this.ctx);
     const identity = identityMatrix();
     if (matrix !== null && matrix.length === identity.length && matrix.every((v: number, i: number) => v === identity[i])) {
       matrix = null;
     }
-    if (matrix !== null) {
+    if (matrix !== null || guide !== 0) {
       const filter = matrix;
       try {
         const started = Date.now();
-        const source = await this.photoSource(asset, fastPixels);
+        const source = await this.photoSource(asset, filter === null ? 0 : fastPixels);
         const ready = Date.now();
-        const job = this.rendering.then(() => this.renderPhoto(source, filter, started, ready));
+        const job = this.rendering.then(() => this.renderPhoto(source, filter, guide, started, ready));
         // Do not retain JPEG data in the tail or let a failure block subsequent photos.
         this.rendering = job.then(() => {}, () => {});
         const jpg = await job;
@@ -243,14 +293,14 @@ export class ImageService {
         return true;
       } catch (e) {
         const err = e as BusinessError;
-        hilog.warn(DOMAIN, TAG, 'filtered save failed %{public}s', err.message);
+        hilog.warn(DOMAIN, TAG, 'photo processing failed %{public}s', err.message);
       }
     }
     // The system can save an unmodified capture directly. Use a fresh request after a failed edit.
     const original = new photoAccessHelper.MediaAssetChangeRequest(asset);
     original.saveCameraPhoto();
     await helper.applyChanges(original);
-    return matrix === null;
+    return matrix === null && guide === 0;
   }
 }
 

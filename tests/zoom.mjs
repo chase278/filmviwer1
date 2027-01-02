@@ -26,7 +26,12 @@ assert.equal(lensCaption(nova, 1, 3.7, 2), '');
 assert.equal(lensCaption(nova, 1, 1.54, 1.54), '');
 console.log('Lens notice: changed presets, missing focal metadata, repeat and failure suppression OK');
 
-import { railIndex } from './zoom.mjs.ts';
+import { railCellWidth, railIndex } from './zoom.mjs.ts';
+assert.equal(railCellWidth(142.4,3),44);
+assert.equal(railCellWidth(152,3),48);
+assert.equal(railCellWidth(196,3),50);
+assert.equal(railCellWidth(142.4,4),44);
+assert.equal(railCellWidth(0,0),50);
 assert.equal(railIndex(nova,0.55),0);
 assert.equal(railIndex(nova,1),1);
 assert.equal(railIndex(nova,3.7),2);
